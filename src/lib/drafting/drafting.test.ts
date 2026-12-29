@@ -1,0 +1,148 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyMigrations, openDatabase, type DatabaseHandle } from "@/db";
+import { createFact } from "@/lib/facts/repository";
+import type { LlmClient } from "@/lib/llm";
+import { createRfpRecord } from "@/lib/rfps/repository";
+import { scoreRfpRequirements } from "@/lib/scoring/match";
+import { generateProposalDraft } from "./generator";
+import { updateProposalSection } from "./repository";
+import { validateDraftMarkdown } from "./validator";
+
+const tempDirs: string[] = [];
+const handles: DatabaseHandle[] = [];
+
+function createTestDb(): DatabaseHandle {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rfp-draft-test-"));
+  tempDirs.push(dir);
+  const handle = openDatabase(path.join(dir, "test.db"));
+  handles.push(handle);
+  applyMigrations(handle);
+  return handle;
+}
+
+afterEach(() => {
+  while (handles.length > 0) {
+    handles.pop()?.sqlite.close();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("draft validator and generator", () => {
+  it("flags unknown citations, unverified facts, gaps, and uncited sentences", () => {
+    const handle = createTestDb();
+    const sec = createFact(
+      {
+        code: "SEC-001",
+        category: "security",
+        title: "SOC 2",
+        content: "Verified audit.",
+        verified: true,
+      },
+      handle,
+    );
+    const cert = createFact(
+      {
+        code: "CERT-009",
+        category: "certification",
+        title: "Draft ISO",
+        content: "In progress.",
+        verified: false,
+      },
+      handle,
+    );
+
+    const validation = validateDraftMarkdown(
+      [
+        "We hold SOC 2 Type II certification [SEC-001].",
+        "Our ISO certification is pending verification [CERT-009].",
+        "We also claim FedRAMP High authorization [FAKE-777].",
+        "This substantive sentence contains no citation marker at all.",
+        "[GAP: Provide three public-sector references]",
+      ].join("\n"),
+      [sec, cert],
+    );
+
+    expect(validation.citedFactCodes).toEqual(["CERT-009", "SEC-001"]);
+    expect(validation.unknownCodes).toEqual(["FAKE-777"]);
+    expect(validation.unverifiedCodes).toEqual(["CERT-009"]);
+    expect(validation.gapCount).toBe(1);
+    expect(validation.uncitedSentences).toBe(2);
+  });
+
+  it("generates grounded fallback sections with explicit GAP markers", async () => {
+    const handle = createTestDb();
+    createFact(
+      {
+        code: "SEC-001",
+        category: "security",
+        title: "SOC 2 Type II",
+        content: "Annual independent audit covering encryption and SSO.",
+        tags: ["soc2", "sso"],
+        verified: true,
+      },
+      handle,
+    );
+
+    const rfp = createRfpRecord(
+      {
+        title: "City Portal RFP",
+        issuer: "Metro City",
+        stage: "drafting",
+        requirements: [
+          { text: "SOC 2 Type II and SSO support", mandatory: true },
+          { text: "On-site physical security guards in Mars", mandatory: false },
+        ],
+      },
+      handle,
+    );
+
+    await scoreRfpRequirements(rfp.id, { handle });
+    const draft = await generateProposalDraft(rfp.id, { handle });
+    expect(draft.usedLlm).toBe(false);
+    expect(draft.sections).toHaveLength(3);
+    expect(draft.sections[0]?.citedFactCodes).toContain("SEC-001");
+    expect(draft.sections[1]?.citedFactCodes).toContain("SEC-001");
+    expect(draft.sections[2]?.gapCount).toBe(1);
+
+    const edited = updateProposalSection(
+      rfp.id,
+      draft.sections[2]!.id,
+      { bodyMarkdown: "Handled via partner [FAKE-001]." },
+      handle,
+    );
+    expect(edited?.unknownCodes).toEqual(["FAKE-001"]);
+  });
+
+  it("uses provided LLM client when available", async () => {
+    const handle = createTestDb();
+    createFact(
+      {
+        code: "CO-001",
+        category: "company_overview",
+        title: "Acme Corp",
+        content: "Founded 2020.",
+        verified: true,
+      },
+      handle,
+    );
+    const rfp = createRfpRecord({ title: "Quick RFP", stage: "drafting" }, handle);
+    const client: LlmClient = {
+      provider: "openai_compatible",
+      model: "mock",
+      generateText: vi
+        .fn()
+        .mockResolvedValue("Acme Corp has operated since 2020 [CO-001]."),
+      generateJson: vi.fn(),
+    };
+
+    const result = await generateProposalDraft(rfp.id, { handle, client });
+    expect(result.usedLlm).toBe(true);
+    expect(result.sections[0]?.citedFactCodes).toEqual(["CO-001"]);
+  });
+});

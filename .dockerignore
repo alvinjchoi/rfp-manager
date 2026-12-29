@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+data/*
+!data/.gitkeep
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.db-wal
+*.db-shm

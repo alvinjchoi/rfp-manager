@@ -15,10 +15,17 @@ dist/
 build/
 .next/
 out/
+next-env.d.ts
+*.tsbuildinfo
 
 # Local data & logs
 *.log
 *.sqlite
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.db
-data/local/
+*.db-wal
+*.db-shm
+data/*
+!data/.gitkeep

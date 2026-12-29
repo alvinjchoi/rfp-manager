@@ -1,0 +1,270 @@
+import type { ProposalSectionRecord } from "@/lib/drafting/repository";
+import type { RfpDetail } from "@/lib/rfps/types";
+
+export interface ExportReadiness {
+  totalGaps: number;
+  unknownCitations: string[];
+  unverifiedCitations: string[];
+  uncitedSentences: number;
+  ready: boolean;
+}
+
+export function getExportReadiness(
+  sections: ProposalSectionRecord[],
+): ExportReadiness {
+  const unknown = new Set<string>();
+  const unverified = new Set<string>();
+  let totalGaps = 0;
+  let uncitedSentences = 0;
+
+  for (const section of sections) {
+    totalGaps += section.gapCount;
+    uncitedSentences += section.uncitedSentences;
+    for (const code of section.unknownCodes) unknown.add(code);
+    for (const code of section.unverifiedCodes) unverified.add(code);
+  }
+
+  return {
+    totalGaps,
+    unknownCitations: Array.from(unknown).sort(),
+    unverifiedCitations: Array.from(unverified).sort(),
+    uncitedSentences,
+    ready: totalGaps === 0 && unknown.size === 0 && sections.length > 0,
+  };
+}
+
+function escapeCsvCell(raw: string): string {
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+export function buildRequirementsMatrixCsv(rfp: RfpDetail): string {
+  const header = [
+    "Ref",
+    "Kind",
+    "Mandatory",
+    "Requirement",
+    "Status",
+    "Cited Facts",
+    "Note",
+  ].join(",");
+
+  const rows = rfp.requirements.map((req) =>
+    [
+      req.refCode,
+      req.kind,
+      req.mandatory ? "Yes" : "No",
+      req.text,
+      req.matchStatus,
+      req.matchedFactCodes.join(" "),
+      req.matchNote ?? "",
+    ]
+      .map(escapeCsvCell)
+      .join(","),
+  );
+
+  return [header, ...rows].join("\n");
+}
+
+function escapeMdCell(raw: string): string {
+  return raw.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+export function buildRequirementsMatrixMarkdown(rfp: RfpDetail): string {
+  const lines = [
+    `# Requirements Matrix — ${rfp.title}`,
+    "",
+    "| Ref | Kind | Mandatory | Requirement | Status | Cited Facts | Note |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const req of rfp.requirements) {
+    lines.push(
+      `| ${escapeMdCell(req.refCode)} | ${escapeMdCell(req.kind)} | ${req.mandatory ? "Yes" : "No"} | ${escapeMdCell(req.text)} | ${escapeMdCell(req.matchStatus)} | ${escapeMdCell(req.matchedFactCodes.join(", "))} | ${escapeMdCell(req.matchNote ?? "")} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function buildProposalMarkdown(
+  rfp: RfpDetail,
+  sections: ProposalSectionRecord[],
+): string {
+  const readiness = getExportReadiness(sections);
+  const lines: string[] = [
+    `# ${rfp.title}`,
+    "",
+    `- **Issuer:** ${rfp.issuer ?? "TBD"}`,
+    `- **Region:** ${rfp.region ?? "—"}`,
+    `- **Bid due:** ${rfp.dueDate ?? "TBD"}`,
+    `- **Coverage:** ${rfp.requirementsCovered}/${rfp.requirementsTotal}`,
+    ...(rfp.sourceUrl ? [`- **Source:** ${rfp.sourceUrl}`] : []),
+    "",
+  ];
+
+  if (!readiness.ready) {
+    lines.push(
+      `> **Pre-export warning:** ${readiness.totalGaps} unresolved \`[GAP]\` marker(s)` +
+        (readiness.unknownCitations.length > 0
+          ? `, unknown citations: ${readiness.unknownCitations.join(", ")}`
+          : "") +
+        ". Review before external submission.",
+      "",
+    );
+  }
+
+  for (const section of sections) {
+    lines.push(`## ${section.title}`, "", section.bodyMarkdown.trim(), "");
+    if (section.citedFactCodes.length > 0) {
+      lines.push(
+        `*Sources cited: ${section.citedFactCodes.map((c) => `\`${c}\``).join(", ")}*`,
+        "",
+      );
+    }
+  }
+
+  if (rfp.requirements.length > 0) {
+    lines.push(
+      "## Requirements Matrix",
+      "",
+      "| Ref | Mandatory | Requirement | Status | Cited Facts |",
+      "| --- | --- | --- | --- | --- |",
+      ...rfp.requirements.map(
+        (req) =>
+          `| ${escapeMdCell(req.refCode)} | ${req.mandatory ? "Yes" : "No"} | ${escapeMdCell(req.text)} | ${escapeMdCell(req.matchStatus)} | ${escapeMdCell(req.matchedFactCodes.join(", "))} |`,
+      ),
+      "",
+    );
+  }
+
+  return lines.join("\n").trim() + "\n";
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderSimpleMarkdownToHtml(markdown: string): string {
+  const escaped = escapeHtml(markdown);
+  const withHighlights = escaped
+    .replace(
+      /\[GAP(?::\s*([^\]]*))?\]/gi,
+      (_m, note) =>
+        `<span class="gap">[GAP${note ? `: ${note}` : ""}]</span>`,
+    )
+    .replace(
+      /\[([A-Z][A-Z0-9_-]{1,31})\]/g,
+      (_m, code) => `<code class="cite">[${code}]</code>`,
+    )
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+  const blocks = withHighlights.split(/\n{2,}/);
+  return blocks
+    .map((block) => {
+      const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (lines.length === 0) return "";
+      if (lines.every((l) => l.startsWith("- "))) {
+        return `<ul>${lines.map((l) => `<li>${l.slice(2)}</li>`).join("")}</ul>`;
+      }
+      return `<p>${lines.join("<br />")}</p>`;
+    })
+    .join("\n");
+}
+
+export function buildPrintableProposalHtml(
+  rfp: RfpDetail,
+  sections: ProposalSectionRecord[],
+  autoPrint = false,
+): string {
+  const readiness = getExportReadiness(sections);
+  const sectionsHtml = sections
+    .map(
+      (section) => `
+      <section class="proposal-section">
+        <h2>${escapeHtml(section.title)}</h2>
+        ${renderSimpleMarkdownToHtml(section.bodyMarkdown)}
+        ${
+          section.citedFactCodes.length > 0
+            ? `<p class="sources">Sources cited: ${section.citedFactCodes
+                .map((c) => `<code>${escapeHtml(c)}</code>`)
+                .join(" ")}</p>`
+            : ""
+        }
+      </section>`,
+    )
+    .join("\n");
+
+  const matrixHtml =
+    rfp.requirements.length > 0
+      ? `
+      <section class="proposal-section">
+        <h2>Requirements Matrix</h2>
+        <table>
+          <thead><tr><th>Ref</th><th>Mandatory</th><th>Requirement</th><th>Status</th><th>Facts</th></tr></thead>
+          <tbody>
+            ${rfp.requirements
+              .map(
+                (req) => `<tr>
+                  <td><code>${escapeHtml(req.refCode)}</code></td>
+                  <td>${req.mandatory ? "Yes" : "No"}</td>
+                  <td>${escapeHtml(req.text)}</td>
+                  <td>${escapeHtml(req.matchStatus)}</td>
+                  <td>${escapeHtml(req.matchedFactCodes.join(", "))}</td>
+                </tr>`,
+              )
+              .join("\n")}
+          </tbody>
+        </table>
+      </section>`
+      : "";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(rfp.title)} — Proposal Draft</title>
+  <style>
+    @page { margin: 0.75in; }
+    body { font-family: Georgia, "Times New Roman", serif; color: #1d1c1a; background: #fbfaf7; line-height: 1.55; max-width: 820px; margin: 0 auto; padding: 32px 24px; }
+    h1 { font-size: 28px; margin: 0 0 8px; line-height: 1.2; }
+    h2 { font-size: 18px; margin: 28px 0 10px; border-bottom: 1px solid rgba(29,28,26,0.14); padding-bottom: 4px; page-break-after: avoid; }
+    .meta { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; color: #69655d; margin-bottom: 20px; }
+    .warning { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 10px 12px; margin-bottom: 20px; }
+    .proposal-section { page-break-inside: avoid; }
+    code.cite { font-family: ui-monospace, monospace; font-size: 0.82em; background: rgba(29,28,26,0.06); padding: 1px 4px; border-radius: 3px; }
+    span.gap { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.85em; font-weight: 600; background: #fee2e2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
+    .sources { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 11.5px; color: #69655d; margin-top: 8px; }
+    table { width: 100%; border-collapse: collapse; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12px; margin-top: 10px; }
+    th, td { border: 1px solid rgba(29,28,26,0.16); padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #eeebe4; font-weight: 600; }
+    @media print { body { background: #ffffff; padding: 0; } .no-print { display: none; } }
+    .no-print { font-family: ui-sans-serif, system-ui, sans-serif; margin-bottom: 20px; }
+    .no-print button { background: #222; color: #fbfaf7; border: 0; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
+  <h1>${escapeHtml(rfp.title)}</h1>
+  <div class="meta">
+    Issuer: ${escapeHtml(rfp.issuer ?? "TBD")} ·
+    Region: ${escapeHtml(rfp.region ?? "—")} ·
+    Bid due: ${escapeHtml(rfp.dueDate ?? "TBD")} ·
+    Coverage: ${rfp.requirementsCovered}/${rfp.requirementsTotal}
+  </div>
+  ${
+    !readiness.ready
+      ? `<div class="warning"><strong>Pre-export review needed:</strong> ${readiness.totalGaps} unresolved [GAP] marker(s)${readiness.unknownCitations.length > 0 ? `, unknown citations: ${escapeHtml(readiness.unknownCitations.join(", "))}` : ""}.</div>`
+      : ""
+  }
+  ${sectionsHtml || "<p><em>No drafted sections yet.</em></p>"}
+  ${matrixHtml}
+  ${autoPrint ? "<script>window.addEventListener('load', () => window.print());</script>" : ""}
+</body>
+</html>`;
+}

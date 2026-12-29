@@ -1,0 +1,88 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireApiAuth } from "@/lib/auth/server";
+import { listProposalSections } from "@/lib/drafting/repository";
+import {
+  buildPrintableProposalHtml,
+  buildProposalMarkdown,
+  buildRequirementsMatrixCsv,
+  buildRequirementsMatrixMarkdown,
+} from "@/lib/export/proposal";
+import { getRfpById } from "@/lib/rfps/repository";
+
+export const dynamic = "force-dynamic";
+
+type RouteContext = { params: Promise<{ id: string }> };
+
+function safeSlug(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "rfp-proposal"
+  );
+}
+
+export async function GET(request: NextRequest, context: RouteContext) {
+  const authError = await requireApiAuth();
+  if (authError) return authError;
+
+  const { id } = await context.params;
+  const rfp = getRfpById(id);
+  if (!rfp) {
+    return NextResponse.json({ error: "RFP not found" }, { status: 404 });
+  }
+
+  const format = request.nextUrl.searchParams.get("format") ?? "md";
+  const sections = listProposalSections(id);
+  const slug = safeSlug(rfp.title);
+
+  switch (format) {
+    case "md": {
+      const content = buildProposalMarkdown(rfp, sections);
+      return new NextResponse(content, {
+        status: 200,
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "content-disposition": `attachment; filename="${slug}-proposal.md"`,
+        },
+      });
+    }
+    case "matrix-csv": {
+      const content = buildRequirementsMatrixCsv(rfp);
+      return new NextResponse(content, {
+        status: 200,
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="${slug}-matrix.csv"`,
+        },
+      });
+    }
+    case "matrix-md": {
+      const content = buildRequirementsMatrixMarkdown(rfp);
+      return new NextResponse(content, {
+        status: 200,
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "content-disposition": `attachment; filename="${slug}-matrix.md"`,
+        },
+      });
+    }
+    case "pdf-html": {
+      const autoPrint = request.nextUrl.searchParams.get("print") === "1";
+      const html = buildPrintableProposalHtml(rfp, sections, autoPrint);
+      return new NextResponse(html, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+    default:
+      return NextResponse.json(
+        { error: `Unsupported format: ${format}` },
+        { status: 400 },
+      );
+  }
+}

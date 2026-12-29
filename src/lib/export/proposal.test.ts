@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { ProposalSectionRecord } from "@/lib/drafting/repository";
+import type { RfpDetail } from "@/lib/rfps/types";
+import {
+  buildPrintableProposalHtml,
+  buildProposalMarkdown,
+  buildRequirementsMatrixCsv,
+  buildRequirementsMatrixMarkdown,
+  getExportReadiness,
+} from "./proposal";
+
+const rfp: RfpDetail = {
+  id: "rfp-1",
+  title: "Metro Portal RFP",
+  issuer: "Metro Water",
+  region: "US · CA",
+  stage: "drafting",
+  decision: "pending",
+  priority: "high",
+  dueDate: "2027-01-15",
+  qaDeadline: null,
+  sourceUrl: "https://example.org/rfp",
+  supportingUrl: null,
+  fetchStatus: "ok",
+  fetchNote: null,
+  docsReady: false,
+  summary: "Unified portal.",
+  nextAction: "Finish draft",
+  rawText: null,
+  createdAt: 1,
+  updatedAt: 1,
+  requirementsTotal: 1,
+  requirementsCovered: 1,
+  requirements: [
+    {
+      id: "req-1",
+      rfpId: "rfp-1",
+      refCode: "REQ-1",
+      kind: "requirement",
+      category: "security",
+      text: "=SUM(A1) injection test <script>alert(1)</script>",
+      mandatory: true,
+      matchStatus: "covered",
+      matchNote: "Matched",
+      matchedFactCodes: ["SEC-001"],
+      sortOrder: 0,
+    },
+  ],
+};
+
+const sections: ProposalSectionRecord[] = [
+  {
+    id: "sec-1",
+    rfpId: "rfp-1",
+    requirementId: null,
+    kind: "executive_summary",
+    title: "Executive Summary",
+    bodyMarkdown: "We maintain SOC 2 Type II [SEC-001]. [GAP: Add pricing]",
+    citedFactIds: ["fact-1"],
+    citedFactCodes: ["SEC-001"],
+    unknownCodes: [],
+    unverifiedCodes: [],
+    gapCount: 1,
+    uncitedSentences: 0,
+    sortOrder: 0,
+    updatedAt: 1,
+  },
+];
+
+describe("proposal exporters", () => {
+  it("reports readiness warnings when gaps remain", () => {
+    const readiness = getExportReadiness(sections);
+    expect(readiness.ready).toBe(false);
+    expect(readiness.totalGaps).toBe(1);
+  });
+
+  it("neutralizes CSV formula injection and escapes HTML XSS", () => {
+    const csv = buildRequirementsMatrixCsv(rfp);
+    expect(csv).toContain(`"'=SUM(A1) injection test <script>alert(1)</script>"`);
+
+    const md = buildProposalMarkdown(rfp, sections);
+    expect(md).toContain("Pre-export warning");
+    expect(md).toContain("`SEC-001`");
+
+    const matrixMd = buildRequirementsMatrixMarkdown(rfp);
+    expect(matrixMd).toContain("| REQ-1 |");
+
+    const html = buildPrintableProposalHtml(rfp, sections);
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain('class="gap"');
+  });
+});
