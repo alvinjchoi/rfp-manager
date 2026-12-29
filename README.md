@@ -25,4 +25,4 @@ Loosely inspired by [AienTech/dossier](https://github.com/AienTech/dossier), ada
 
 ## License
 
-TBD (choose before publishing publicly).
+[Elastic License 2.0 (ELv2)](LICENSE) — free to use, modify, and self-host, but you may not provide this software to third parties as a hosted or managed service.
