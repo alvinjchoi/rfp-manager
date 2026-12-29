@@ -100,6 +100,33 @@ describe("extractRfpDraftFromFetchedPage", () => {
     expect(result.draft.requirements).toHaveLength(1);
   });
 
+  it("coerces plain-string requirements and numbers missing refCodes sequentially", async () => {
+    const client: LlmClient = {
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      generateText: vi.fn(),
+      generateJson: vi.fn().mockResolvedValue({
+        title: "Digital App RFP",
+        issuer: "IRD",
+        dueDate: "2027-01-11",
+        requirements: [
+          "Offline-first Android app",
+          { kind: "eligibility", text: "Registered software firm", mandatory: true },
+          "Separate financial proposal PDF",
+        ],
+        isRfp: true,
+      }),
+    };
+
+    const result = await extractRfpDraftFromFetchedPage(baseFetched, { client });
+    expect(result.usedLlm).toBe(true);
+    expect(result.draft.requirements.map((r) => r.refCode)).toEqual([
+      "REQ-1",
+      "ELIG-1",
+      "REQ-2",
+    ]);
+  });
+
   it("aborts requirements extraction cleanly when isRfp is false", async () => {
     const client: LlmClient = {
       provider: "anthropic",

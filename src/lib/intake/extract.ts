@@ -3,13 +3,31 @@ import { createLlmClient, type LlmClient, type LlmConfig } from "@/lib/llm";
 import { loadLlmSettingsRecord } from "@/lib/llm/settings";
 import type { FetchedPageResult } from "./url-fetcher";
 
-export const extractedRequirementSchema = z.object({
-  refCode: z.string().trim().min(1).max(32).default("REQ-1"),
+const extractedRequirementObjectSchema = z.object({
+  refCode: z.string().trim().max(32).optional(),
   kind: z.enum(["eligibility", "requirement"]).default("requirement"),
   category: z.string().trim().max(80).nullable().optional(),
   text: z.string().trim().min(1).max(2000),
   mandatory: z.boolean().default(false),
 });
+
+/** Tolerate fast/small models returning plain strings instead of requirement objects. */
+export const extractedRequirementSchema = z
+  .union([
+    extractedRequirementObjectSchema,
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(2000)
+      .transform((text) => ({
+        refCode: undefined,
+        kind: "requirement" as const,
+        category: null,
+        text,
+        mandatory: false,
+      })),
+  ]);
 
 export const extractedRfpSchema = z.object({
   title: z.string().trim().min(1).max(200).nullable().optional(),
@@ -237,6 +255,19 @@ export async function extractRfpDraftFromFetchedPage(
       };
     }
 
+    let eligIndex = 0;
+    let reqIndex = 0;
+    const normalizedRequirements = extracted.requirements.map((req) => {
+      const explicitCode = req.refCode?.trim();
+      if (explicitCode) return { ...req, refCode: explicitCode };
+      if (req.kind === "eligibility") {
+        eligIndex += 1;
+        return { ...req, refCode: `ELIG-${eligIndex}` };
+      }
+      reqIndex += 1;
+      return { ...req, refCode: `REQ-${reqIndex}` };
+    });
+
     return {
       draft: {
         title: extracted.title || baseDraft.title,
@@ -248,8 +279,10 @@ export async function extractRfpDraftFromFetchedPage(
         summary: extracted.summary ?? baseDraft.summary,
         nextAction:
           extracted.nextAction ??
-          (extracted.requirements.length > 0 ? "Finish draft" : baseDraft.nextAction),
-        requirements: extracted.requirements,
+          (normalizedRequirements.length > 0
+            ? "Finish draft"
+            : baseDraft.nextAction),
+        requirements: normalizedRequirements,
         isRfp: true,
       },
       usedLlm: true,
