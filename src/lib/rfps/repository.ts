@@ -306,6 +306,8 @@ export function updateRfp(
       docsReady:
         parsed.docsReady !== undefined ? parsed.docsReady : existing.docsReady,
       summary: parsed.summary !== undefined ? parsed.summary : existing.summary,
+      rawText:
+        parsed.rawText !== undefined ? parsed.rawText : existing.rawText,
       nextAction:
         parsed.nextAction !== undefined
           ? parsed.nextAction

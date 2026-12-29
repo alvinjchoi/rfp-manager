@@ -46,10 +46,34 @@ function getHostname(url: string | null): string | null {
   }
 }
 
+function getShortNextStepLabel(item: RfpListItem): string {
+  const custom = item.nextAction?.trim();
+  if (custom && custom.length <= 16 && custom.split(/\s+/).length <= 3) {
+    return custom;
+  }
+  switch (item.stage) {
+    case "drafting":
+      return "Finish draft";
+    case "review":
+      return item.docsReady ? "Mark as sent" : "Review draft";
+    case "submitted":
+      return "Track status";
+    case "won":
+      return "Kick off";
+    case "lost":
+      return "View notes";
+    case "go_no_go":
+      return item.requirementsTotal > 0 ? "Make call" : "Check link";
+    case "intake":
+    default:
+      return item.requirementsTotal > 0 ? "Review fit" : "Check link";
+  }
+}
+
 function MatchRing({ covered, total }: { covered: number; total: number }) {
   if (total === 0) {
     return (
-      <span className="text-xs leading-tight text-[var(--muted)]">
+      <span className="inline-block max-w-[4.5rem] text-xs leading-tight text-[var(--muted)]">
         Not matched
       </span>
     );
@@ -60,7 +84,7 @@ function MatchRing({ covered, total }: { covered: number; total: number }) {
   const offset = c * (1 - ratio);
 
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--ink)]">
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-medium tabular-nums text-[var(--ink)]">
       <svg className="size-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
         <circle
           cx="8"
@@ -675,17 +699,17 @@ export function RfpsWorkspace({
             <tbody className="divide-y divide-[var(--line)]">
               {filteredRfps.map((item) => {
                 const host = getHostname(item.sourceUrl);
-                const subtitleParts = [item.issuer, item.region, host].filter(
-                  Boolean,
-                );
+                const subtitleParts = [item.issuer, item.region].filter(Boolean);
+                const subtitle =
+                  subtitleParts.length > 0
+                    ? subtitleParts.join(" · ")
+                    : host || "No source metadata";
                 const docsText = item.docsReady
                   ? "Ready"
                   : item.requirementsTotal === 0
                     ? "None, tracking only"
                     : "Not yet";
-                const actionLabel =
-                  item.nextAction?.trim() ||
-                  RFP_STAGE_META[item.stage].defaultAction;
+                const actionLabel = getShortNextStepLabel(item);
 
                 return (
                   <tr
@@ -695,34 +719,11 @@ export function RfpsWorkspace({
                   >
                     <td className="px-5 py-4">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="truncate text-[14.5px] font-semibold text-[var(--ink)]">
-                            {item.title}
-                          </p>
-                          {item.sourceUrl ? (
-                            <a
-                              href={item.sourceUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(event) => event.stopPropagation()}
-                              className="shrink-0 text-[var(--muted)] hover:text-[var(--ink)]"
-                              aria-label={`Open source URL for ${item.title}`}
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          ) : null}
-                        </div>
-                        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
-                          <span className="truncate">{subtitleParts.join(" · ") || "No source metadata"}</span>
-                          {item.fetchStatus === "failed" ? (
-                            <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                              link only
-                            </span>
-                          ) : item.fetchStatus === "partial" ? (
-                            <span className="shrink-0 rounded bg-[var(--selected)] px-1.5 py-0.5 text-[10.5px] text-[var(--muted)]">
-                              partial fetch
-                            </span>
-                          ) : null}
+                        <p className="truncate text-[14.5px] font-semibold text-[var(--ink)]">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-[var(--muted)]">
+                          {subtitle}
                         </p>
                       </div>
                     </td>
@@ -741,12 +742,11 @@ export function RfpsWorkspace({
                     <td className="px-3 py-4">
                       <Link
                         href={`/rfps/${item.id}`}
+                        title={item.nextAction ?? undefined}
                         onClick={(event) => event.stopPropagation()}
                         className="inline-block whitespace-nowrap rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
                       >
-                        {actionLabel.length > 16
-                          ? `${actionLabel.slice(0, 16)}…`
-                          : actionLabel}
+                        {actionLabel}
                       </Link>
                     </td>
                     <td
@@ -786,6 +786,17 @@ export function RfpsWorkspace({
                               className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
                             >
                               <span>Open source link</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : null}
+                          {item.supportingUrl ? (
+                            <a
+                              href={item.supportingUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                            >
+                              <span>Open supporting link</span>
                               <ExternalLink className="h-3 w-3" />
                             </a>
                           ) : null}

@@ -133,6 +133,7 @@ export const updateRfpSchema = z.object({
   fetchNote: optionalText(500),
   docsReady: z.boolean().optional(),
   summary: optionalText(8000),
+  rawText: z.string().max(40_000).nullable().optional(),
   nextAction: optionalText(300),
 });
 

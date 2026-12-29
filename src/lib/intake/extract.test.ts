@@ -127,6 +127,53 @@ describe("extractRfpDraftFromFetchedPage", () => {
     ]);
   });
 
+  it("deduplicates repeated explicit refCodes returned by fast models", async () => {
+    const client: LlmClient = {
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      generateText: vi.fn(),
+      generateJson: vi.fn().mockResolvedValue({
+        title: "Curriculum RFP",
+        requirements: [
+          { refCode: "REQ-1", text: "Repository" },
+          { refCode: "REQ-1", text: "Search and filter" },
+          { refCode: "REQ-1", text: "SSO access" },
+        ],
+        isRfp: true,
+      }),
+    };
+
+    const result = await extractRfpDraftFromFetchedPage(baseFetched, { client });
+    expect(result.draft.requirements.map((r) => r.refCode)).toEqual([
+      "REQ-1",
+      "REQ-2",
+      "REQ-3",
+    ]);
+  });
+
+  it("includes expectedTitle in prompt so multi-tender directory pages can be rejected", async () => {
+    const generateJson = vi.fn().mockResolvedValue({
+      title: "Business Opportunities",
+      requirements: [],
+      isRfp: false,
+    });
+    const client: LlmClient = {
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      generateText: vi.fn(),
+      generateJson,
+    };
+
+    const result = await extractRfpDraftFromFetchedPage(baseFetched, {
+      client,
+      expectedTitle: "Enterprise Correspondence Management System",
+    });
+    expect(result.isRfp).toBe(false);
+    expect(generateJson.mock.calls[0]?.[0]?.messages[1]?.content).toContain(
+      "Enterprise Correspondence Management System",
+    );
+  });
+
   it("aborts requirements extraction cleanly when isRfp is false", async () => {
     const client: LlmClient = {
       provider: "anthropic",

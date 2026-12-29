@@ -196,25 +196,25 @@ export async function scoreRfpRequirements(
           .slice(0, 60)
           .map(
             (fact) =>
-              `[${fact.code}] (${fact.category}${fact.verified ? ", verified" : ", unverified"}) ${fact.title}: ${fact.content.slice(0, 300)}`,
+              `[${fact.code}] (${fact.category}${fact.verified ? ", verified" : ", unverified"}${fact.tags.length ? `; tags: ${fact.tags.join(", ")}` : ""}) ${fact.title}: ${fact.content.slice(0, 500)}`,
           )
           .join("\n");
         const reqList = reqRows
           .map(
             (req) =>
-              `id=${req.id} ref=${req.refCode} mandatory=${req.mandatory}: ${req.text}`,
+              `id=${req.id} ref=${req.refCode} kind=${req.kind} mandatory=${req.mandatory}: ${req.text}`,
           )
           .join("\n");
 
         const result = await client.generateJson(
           {
             temperature: 0,
-            maxTokens: 1600,
+            maxTokens: 2400,
             messages: [
               {
                 role: "system",
                 content:
-                  'Evaluate each RFP requirement strictly against the provided verified Master Profile facts. Never invent capabilities or fact codes. Return JSON {"matches":[{"requirementId","status":"covered|partial|gap|unverified","factCodes":["SEC-001"],"note":"short reason"}]}. Use "unverified" if only unverified facts apply.',
+                  'Evaluate EVERY RFP requirement strictly against the provided Master Profile facts. Never invent capabilities, certifications, or fact codes. Return JSON {"matches":[{"requirementId","status":"covered|partial|gap|unverified","factCodes":["SEC-001"],"note":"concise evidence or exact missing piece"}]}. Rules: (1) "covered" = verified fact(s) directly satisfy the requirement; (2) "partial" = verified adjacent capability exists, name the exact gap in note; (3) "unverified" = only unverified fact(s) apply (cite them); (4) "gap" = no supporting fact. Do not omit any requirementId.',
               },
               {
                 role: "user",
