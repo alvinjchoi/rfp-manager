@@ -126,15 +126,35 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = 16_384) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 16_384) throw new Error("Request body too large");
+    if (total > maxBytes) throw new Error("Request body too large");
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+async function renderHtmlToPdf(html) {
+  const browser = await getBrowser();
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: { width: 816, height: 1056 },
+  });
+  try {
+    await context.route("**/*", (route) => route.abort());
+    const page = await context.newPage();
+    await page.setContent(html, { waitUntil: "load" });
+    return await page.pdf({
+      format: "Letter",
+      printBackground: true,
+      margin: { top: "0.65in", right: "0.65in", bottom: "0.65in", left: "0.65in" },
+    });
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 async function renderUrl(rawUrl, timeoutMs = NAV_TIMEOUT_MS) {
@@ -227,6 +247,32 @@ async function renderUrl(rawUrl, timeoutMs = NAV_TIMEOUT_MS) {
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/health") {
     return sendJson(res, 200, { ok: true });
+  }
+  if (req.method === "POST" && req.url === "/pdf") {
+    let body;
+    try {
+      body = await readJsonBody(req, 2 * 1024 * 1024);
+    } catch {
+      return sendJson(res, 400, { error: "Invalid JSON body" });
+    }
+    const html = typeof body?.html === "string" ? body.html : "";
+    if (!html.trim()) return sendJson(res, 400, { error: "Missing html" });
+
+    await acquire();
+    try {
+      const pdfBytes = await renderHtmlToPdf(html);
+      res.writeHead(200, {
+        "content-type": "application/pdf",
+        "content-length": pdfBytes.length,
+      });
+      res.end(pdfBytes);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "PDF render failed";
+      return sendJson(res, 500, { error: message });
+    } finally {
+      release();
+    }
   }
   if (req.method === "POST" && req.url === "/fetch") {
     let body;

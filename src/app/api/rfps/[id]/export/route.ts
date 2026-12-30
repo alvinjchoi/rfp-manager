@@ -79,6 +79,41 @@ export async function GET(request: NextRequest, context: RouteContext) {
         },
       });
     }
+    case "pdf": {
+      const html = buildPrintableProposalHtml(rfp, sections, false)
+        .replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
+      const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();
+      if (browserBaseUrl) {
+        try {
+          const pdfRes = await fetch(new URL("/pdf", browserBaseUrl).toString(), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ html }),
+            signal: AbortSignal.timeout(25_000),
+          });
+          if (pdfRes.ok) {
+            const bytes = await pdfRes.arrayBuffer();
+            return new NextResponse(bytes, {
+              status: 200,
+              headers: {
+                "content-type": "application/pdf",
+                "content-disposition": `inline; filename="${slug}-proposal.pdf"`,
+              },
+            });
+          }
+        } catch (err) {
+          console.error("Headless PDF render failed, falling back to print HTML:", err);
+        }
+      }
+      const fallbackHtml = buildPrintableProposalHtml(rfp, sections, true);
+      return new NextResponse(fallbackHtml, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
     default:
       return NextResponse.json(
         { error: `Unsupported format: ${format}` },

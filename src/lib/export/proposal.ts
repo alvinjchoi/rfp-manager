@@ -151,7 +151,12 @@ function escapeHtml(raw: string): string {
 }
 
 function renderSimpleMarkdownToHtml(markdown: string): string {
-  const escaped = escapeHtml(markdown);
+  const cleaned = markdown
+    .split("\n")
+    .filter((line) => !/^#{1,4}\s+/.test(line.trim()))
+    .join("\n")
+    .trim();
+  const escaped = escapeHtml(cleaned);
   const withHighlights = escaped
     .replace(
       /\[GAP(?::\s*([^\]]*))?\]/gi,
@@ -159,8 +164,8 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
         `<span class="gap">[GAP${note ? `: ${note}` : ""}]</span>`,
     )
     .replace(
-      /\[([A-Z][A-Z0-9_-]{1,31})\]/g,
-      (_m, code) => `<code class="cite">[${code}]</code>`,
+      /\[([A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*)\]/g,
+      (_m, codes) => `<code class="cite">[${codes}]</code>`,
     )
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 
@@ -169,7 +174,7 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
     .map((block) => {
       const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
       if (lines.length === 0) return "";
-      if (lines.every((l) => l.startsWith("- "))) {
+      if (lines.every((l) => /^[-*]\s+/.test(l))) {
         return `<ul>${lines.map((l) => `<li>${l.slice(2)}</li>`).join("")}</ul>`;
       }
       return `<p>${lines.join("<br />")}</p>`;
@@ -191,7 +196,7 @@ export function buildPrintableProposalHtml(
         ${renderSimpleMarkdownToHtml(section.bodyMarkdown)}
         ${
           section.citedFactCodes.length > 0
-            ? `<p class="sources">Sources cited: ${section.citedFactCodes
+            ? `<p class="sources">Evidence cited: ${section.citedFactCodes
                 .map((c) => `<code>${escapeHtml(c)}</code>`)
                 .join(" ")}</p>`
             : ""
@@ -230,32 +235,42 @@ export function buildPrintableProposalHtml(
   <meta charset="utf-8" />
   <title>${escapeHtml(rfp.title)} — Proposal Draft</title>
   <style>
-    @page { margin: 0.75in; }
-    body { font-family: Georgia, "Times New Roman", serif; color: #1d1c1a; background: #fbfaf7; line-height: 1.55; max-width: 820px; margin: 0 auto; padding: 32px 24px; }
-    h1 { font-size: 28px; margin: 0 0 8px; line-height: 1.2; }
-    h2 { font-size: 18px; margin: 28px 0 10px; border-bottom: 1px solid rgba(29,28,26,0.14); padding-bottom: 4px; page-break-after: avoid; }
-    .meta { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; color: #69655d; margin-bottom: 20px; }
-    .warning { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 10px 12px; margin-bottom: 20px; }
+    @page { margin: 0.65in; }
+    * { box-sizing: border-box; }
+    body { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1d1c1a; background: #ffffff; line-height: 1.55; max-width: 780px; margin: 0 auto; padding: 28px 24px; font-size: 13px; }
+    .doc-header { border-bottom: 1.5px solid #1d1c1a; padding-bottom: 14px; margin-bottom: 22px; }
+    .eyebrow { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #0f766e; font-weight: 600; margin-bottom: 6px; }
+    h1 { font-family: Georgia, "Times New Roman", serif; font-size: 26px; margin: 0 0 8px; line-height: 1.2; font-weight: 600; }
+    h2 { font-size: 13.5px; font-weight: 700; color: #0f766e; margin: 22px 0 8px; border-bottom: 1px solid rgba(29,28,26,0.12); padding-bottom: 4px; page-break-after: avoid; }
+    p { margin: 0 0 10px; }
+    ul { margin: 6px 0 10px; padding-left: 18px; }
+    li { margin-bottom: 4px; }
+    .meta { font-size: 11.5px; color: #69655d; }
+    .warning { font-size: 11.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin-bottom: 18px; }
     .proposal-section { page-break-inside: avoid; }
-    code.cite { font-family: ui-monospace, monospace; font-size: 0.82em; background: rgba(29,28,26,0.06); padding: 1px 4px; border-radius: 3px; }
-    span.gap { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.85em; font-weight: 600; background: #fee2e2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
-    .sources { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 11.5px; color: #69655d; margin-top: 8px; }
-    table { width: 100%; border-collapse: collapse; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12px; margin-top: 10px; }
-    th, td { border: 1px solid rgba(29,28,26,0.16); padding: 6px 8px; text-align: left; vertical-align: top; }
-    th { background: #eeebe4; font-weight: 600; }
-    @media print { body { background: #ffffff; padding: 0; } .no-print { display: none; } }
-    .no-print { font-family: ui-sans-serif, system-ui, sans-serif; margin-bottom: 20px; }
-    .no-print button { background: #222; color: #fbfaf7; border: 0; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    code.cite { font-family: ui-monospace, monospace; font-size: 0.85em; color: #475569; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+    span.gap { font-size: 0.88em; font-weight: 600; background: #fef2f2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
+    .sources { font-size: 10.5px; color: #69655d; margin-top: 6px; }
+    .sources code { font-family: ui-monospace, monospace; background: #f4f2ec; padding: 1px 4px; border-radius: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
+    th, td { border: 1px solid rgba(29,28,26,0.14); padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f4f2ec; font-weight: 600; }
+    @media print { body { padding: 0; } .no-print { display: none; } }
+    .no-print { margin-bottom: 18px; }
+    .no-print button { background: #222; color: #fbfaf7; border: 0; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
   </style>
 </head>
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
-  <h1>${escapeHtml(rfp.title)}</h1>
-  <div class="meta">
-    Issuer: ${escapeHtml(rfp.issuer ?? "TBD")} ·
-    Region: ${escapeHtml(rfp.region ?? "—")} ·
-    Bid due: ${escapeHtml(rfp.dueDate ?? "TBD")} ·
-    Coverage: ${rfp.requirementsCovered}/${rfp.requirementsTotal}
+  <div class="doc-header">
+    <div class="eyebrow">Proposal Draft</div>
+    <h1>${escapeHtml(rfp.title)}</h1>
+    <div class="meta">
+      ${escapeHtml(rfp.issuer ?? "Issuer TBD")} ·
+      ${escapeHtml(rfp.region ?? "—")} ·
+      Bid due ${escapeHtml(rfp.dueDate ?? "TBD")} ·
+      Coverage ${rfp.requirementsCovered}/${rfp.requirementsTotal}
+    </div>
   </div>
   ${
     !readiness.ready

@@ -116,6 +116,76 @@ function ReqDot({ status }: { status: MatchStatus }) {
   );
 }
 
+function renderInlineTokens(text: string): React.ReactNode[] {
+  const regex =
+    /(\[GAP(?::\s*[^\]]*)?\]|\[[A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*\]|\*\*[^*]+\*\*)/gi;
+  const parts = text.split(regex);
+  return parts.map((part, idx) => {
+    if (/^\[GAP(?::[^\]]*)?\]$/i.test(part)) {
+      return (
+        <span
+          key={idx}
+          className="rounded bg-red-50 px-1.5 py-0.5 text-[12px] font-medium text-red-700"
+        >
+          {part}
+        </span>
+      );
+    }
+    if (/^\[[A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*\]$/.test(part)) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[11px] font-medium text-stone-600"
+        >
+          {part}
+        </code>
+      );
+    }
+    if (/^\*\*[^*]+\*\*$/.test(part)) {
+      return (
+        <strong key={idx} className="font-semibold text-stone-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function renderProposalBodyNodes(markdown: string): React.ReactNode {
+  const cleaned = markdown
+    .split("\n")
+    .filter((line) => !/^#{1,4}\s+/.test(line.trim()))
+    .join("\n")
+    .trim();
+  if (!cleaned) return null;
+
+  const blocks = cleaned.split(/\n{2,}/);
+  return blocks.map((block, bIdx) => {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return null;
+    if (lines.every((l) => /^[-*]\s+/.test(l))) {
+      return (
+        <ul key={bIdx} className="my-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-stone-800">
+          {lines.map((line, lIdx) => (
+            <li key={lIdx}>{renderInlineTokens(line.slice(2))}</li>
+          ))}
+        </ul>
+      );
+    }
+    return (
+      <p key={bIdx} className="my-2 text-[13.5px] leading-[1.65] text-stone-800">
+        {lines.map((line, lIdx) => (
+          <span key={lIdx}>
+            {lIdx > 0 ? <br /> : null}
+            {renderInlineTokens(line)}
+          </span>
+        ))}
+      </p>
+    );
+  });
+}
+
 export function RfpProposalWorkspace({
   initialRfp,
   initialSections,
@@ -126,6 +196,7 @@ export function RfpProposalWorkspace({
   const [sections, setSections] = useState<ProposalSectionRecord[]>(initialSections);
   const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
+  const [proposalView, setProposalView] = useState<"preview" | "edit">("preview");
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
   const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
   const [addingReqOpen, setAddingReqOpen] = useState(false);
@@ -895,31 +966,159 @@ export function RfpProposalWorkspace({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Subtle readiness indicator */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
-                    {readiness.ready ? (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Ready to export (0 gaps, 0 unknown citations)
+                  {/* Dossier-style slim document toolbar above the white paper sheet */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+                    <div className="flex flex-wrap items-center gap-3 text-[13px]">
+                      <span className="font-semibold text-[var(--ink)]">
+                        Tailored proposal
                       </span>
-                    ) : (
-                      <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        {readiness.totalGaps} [GAP] marker(s)
-                        {readiness.unknownCitations.length > 0
-                          ? ` · Unknown: ${readiness.unknownCitations.join(", ")}`
-                          : ""}
-                        {readiness.unverifiedCitations.length > 0
-                          ? ` · Unverified: ${readiness.unverifiedCitations.join(", ")}`
-                          : ""}
-                      </span>
-                    )}
-                    <span className="text-[var(--muted)]">
-                      Click a section to target it in Change mode
-                    </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Proposal view"
+                        className="inline-flex rounded-[7px] border border-[var(--line)] bg-[var(--bg-card)] p-0.5 text-xs"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={proposalView === "preview"}
+                          onClick={() => setProposalView("preview")}
+                          className={`rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+                            proposalView === "preview"
+                              ? "bg-[var(--selected)] text-[var(--ink)]"
+                              : "text-[var(--muted)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          Preview
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={proposalView === "edit"}
+                          onClick={() => setProposalView("edit")}
+                          className={`rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+                            proposalView === "edit"
+                              ? "bg-[var(--selected)] text-[var(--ink)]"
+                              : "text-[var(--muted)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          Edit
+                        </button>
+                      </div>
+                      {readiness.ready ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Ready
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 dark:text-amber-300">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          {readiness.totalGaps} GAP
+                          {readiness.unknownCitations.length > 0
+                            ? ` · ${readiness.unknownCitations.length} unknown`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+
+                    <a
+                      href={`/api/rfps/${rfp.id}/export?format=pdf`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      PDF
+                    </a>
                   </div>
 
-                  {sections.map((section) => {
+                  {proposalView === "preview" ? (
+                    <div className="mx-auto max-w-[780px] rounded-md border border-stone-200/80 bg-white px-10 py-11 text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_28px_rgba(0,0,0,0.05)] sm:px-14 sm:py-12">
+                      {/* Crisp cover header */}
+                      <header className="border-b-2 border-stone-900 pb-5">
+                        <p className="text-[11px] font-semibold tracking-[0.08em] text-teal-700 uppercase">
+                          Proposal Draft
+                        </p>
+                        <h2 className="mt-1.5 font-serif text-[26px] font-semibold leading-tight tracking-tight text-stone-900">
+                          {rfp.title}
+                        </h2>
+                        <p className="mt-2 text-xs text-stone-500">
+                          {[
+                            rfp.issuer || "Issuer TBD",
+                            rfp.region,
+                            rfp.dueDate ? `Bid due ${rfp.dueDate}` : null,
+                            `Coverage ${rfp.requirementsCovered}/${rfp.requirementsTotal}`,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </header>
+
+                      {/* Typeset sections */}
+                      <div className="mt-7 space-y-6">
+                        {sections.map((section) => {
+                          const selected = activeSection?.id === section.id;
+                          return (
+                            <section
+                              key={section.id}
+                              onClick={() => setActiveSectionId(section.id)}
+                              className={`cursor-pointer rounded-md px-2 py-1.5 -mx-2 transition-colors ${
+                                selected
+                                  ? "bg-stone-50/90 ring-1 ring-stone-200"
+                                  : "hover:bg-stone-50/60"
+                              }`}
+                              title="Click to target this section in Change mode"
+                            >
+                              <h3 className="border-b border-stone-200 pb-1 text-[13.5px] font-bold tracking-tight text-teal-800">
+                                {section.title}
+                              </h3>
+                              <div className="mt-2">
+                                {renderProposalBodyNodes(section.bodyMarkdown)}
+                              </div>
+                            </section>
+                          );
+                        })}
+                      </div>
+
+                      {/* Requirements Matrix summary inside the live PDF preview */}
+                      {rfp.requirements.length > 0 ? (
+                        <section className="mt-9 border-t border-stone-200 pt-6">
+                          <h3 className="text-[13.5px] font-bold tracking-tight text-teal-800">
+                            Requirements Matrix
+                          </h3>
+                          <table className="mt-3 w-full border-collapse text-left text-[11.5px]">
+                            <thead>
+                              <tr className="border-b border-stone-300 text-stone-500">
+                                <th className="py-1.5 pr-3 font-semibold">Ref</th>
+                                <th className="py-1.5 pr-3 font-semibold">Requirement</th>
+                                <th className="py-1.5 pr-3 font-semibold">Status</th>
+                                <th className="py-1.5 font-semibold">Evidence</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-stone-100">
+                              {rfp.requirements.map((req) => (
+                                <tr key={req.id}>
+                                  <td className="py-2 pr-3 font-mono text-[10.5px] text-stone-500">
+                                    {req.refCode}
+                                  </td>
+                                  <td className="py-2 pr-3 text-stone-800">
+                                    {req.text}
+                                  </td>
+                                  <td className="py-2 pr-3 whitespace-nowrap text-stone-600">
+                                    {MATCH_LABELS[req.matchStatus]}
+                                  </td>
+                                  <td className="py-2 font-mono text-[10.5px] text-stone-500">
+                                    {req.matchedFactCodes.join(", ") || "—"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </section>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {sections.map((section) => {
                     const selected = activeSection?.id === section.id;
                     return (
                       <article
@@ -997,6 +1196,8 @@ export function RfpProposalWorkspace({
                       </article>
                     );
                   })}
+                    </div>
+                  )}
                 </div>
               )
             ) : tab === "summary" ? (
