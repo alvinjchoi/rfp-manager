@@ -36,7 +36,7 @@ interface RfpProposalWorkspaceProps {
   initialReadiness: ExportReadiness;
 }
 
-type WorkspaceTab = "proposal" | "summary" | "requirements" | "source";
+type WorkspaceTab = "proposal" | "summary" | "source";
 
 const MATCH_LABELS: Record<MatchStatus, string> = {
   unreviewed: "Unreviewed",
@@ -127,6 +127,8 @@ export function RfpProposalWorkspace({
   const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
+  const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
+  const [addingReqOpen, setAddingReqOpen] = useState(false);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(
     initialSections[0]?.id ?? null,
   );
@@ -479,7 +481,6 @@ export function RfpProposalWorkspace({
             [
               ["proposal", "Proposal"],
               ["summary", "Notes"],
-              ["requirements", "Requirements"],
               ["source", "Source"],
             ] as const
           ).map(([key, label]) => (
@@ -711,7 +712,7 @@ export function RfpProposalWorkspace({
                 {fitMeta}
               </p>
 
-              {/* Borderless Dossier checklist */}
+              {/* Borderless Dossier checklist with inline click-to-edit */}
               <div className="mt-5 flex-1 overflow-y-auto pr-1">
                 <p className="mb-4 text-[12.5px] text-[var(--muted)]">
                   What they ask for
@@ -719,35 +720,129 @@ export function RfpProposalWorkspace({
 
                 {rfp.requirements.length === 0 ? (
                   <p className="text-[13px] leading-relaxed text-[var(--muted)]">
-                    No requirements extracted yet. Use ··· → Re-extract from link.
+                    No requirements extracted yet. Use ··· → Re-extract from link or add one below.
                   </p>
                 ) : (
                   <ul className="space-y-5">
-                    {rfp.requirements.map((req) => (
-                      <li key={req.id}>
-                        <button
-                          type="button"
-                          onClick={() => setTab("requirements")}
-                          className="flex w-full items-start gap-3 text-left transition-opacity hover:opacity-80"
-                        >
-                          <div className="pt-0.5">
-                            <ReqDot status={req.matchStatus} />
-                          </div>
-                          <div className="min-w-0 space-y-1">
-                            <p className="text-[13.5px] font-semibold leading-snug text-[var(--ink)]">
-                              {req.text}
-                            </p>
-                            {req.matchNote ? (
-                              <p className="line-clamp-2 text-[12.5px] leading-snug text-[var(--muted)]">
-                                {req.matchNote}
+                    {rfp.requirements.map((req) => {
+                      const expanded = expandedReqId === req.id;
+                      return (
+                        <li key={req.id}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedReqId((prev) =>
+                                prev === req.id ? null : req.id,
+                              )
+                            }
+                            className="flex w-full items-start gap-3 text-left transition-opacity hover:opacity-80"
+                          >
+                            <div className="pt-0.5">
+                              <ReqDot status={req.matchStatus} />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <p className="text-[13.5px] font-semibold leading-snug text-[var(--ink)]">
+                                {req.text}
                               </p>
-                            ) : null}
-                          </div>
-                        </button>
-                      </li>
-                    ))}
+                              {req.matchNote ? (
+                                <p
+                                  className={`text-[12.5px] leading-snug text-[var(--muted)] ${
+                                    expanded ? "" : "line-clamp-2"
+                                  }`}
+                                >
+                                  {req.matchNote}
+                                </p>
+                              ) : null}
+                            </div>
+                          </button>
+
+                          {expanded ? (
+                            <div className="mt-2.5 ml-8 space-y-2 border-l border-[var(--line)] pl-3">
+                              {req.matchedFactCodes.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {req.matchedFactCodes.map((code) => (
+                                    <code
+                                      key={code}
+                                      className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--ink)]"
+                                    >
+                                      {code}
+                                    </code>
+                                  ))}
+                                </div>
+                              ) : null}
+                              <select
+                                aria-label={`Status for ${req.refCode}`}
+                                value={req.matchStatus}
+                                onChange={(e) =>
+                                  void handleReqStatus(
+                                    req.id,
+                                    e.target.value as MatchStatus,
+                                  )
+                                }
+                                className="rounded-[6px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-2 py-1 text-xs text-[var(--ink)]"
+                              >
+                                {MATCH_STATUSES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {MATCH_LABELS[st]}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
+
+                {/* Subtle inline add requirement control */}
+                <div className="mt-6 border-t border-[var(--line)] pt-4">
+                  {!addingReqOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setAddingReqOpen(true)}
+                      className="text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+                    >
+                      + Add requirement
+                    </button>
+                  ) : (
+                    <form
+                      onSubmit={(e) => {
+                        void handleAddRequirement(e);
+                        setAddingReqOpen(false);
+                      }}
+                      className="space-y-2"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        value={newReqText}
+                        onChange={(e) => setNewReqText(e.target.value)}
+                        placeholder="Add requirement…"
+                        className="h-8 w-full rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-2.5 text-xs text-[var(--ink)] outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={!newReqText.trim()}
+                          className="rounded-[6px] bg-[var(--primary)] px-2.5 py-1 text-xs font-medium text-[var(--on-primary)] disabled:opacity-50"
+                        >
+                          Add
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddingReqOpen(false);
+                            setNewReqText("");
+                          }}
+                          className="text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -963,99 +1058,6 @@ export function RfpProposalWorkspace({
                   </button>
                 </div>
               </form>
-            ) : tab === "requirements" ? (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-[var(--muted)]">
-                    {rfp.requirementsCovered} of {rfp.requirementsTotal} requirements
-                    covered by verified facts.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={rescoring || rfp.requirements.length === 0}
-                    onClick={() => void handleRescore()}
-                    className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
-                  >
-                    {rescoring ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                    Check again
-                  </button>
-                </div>
-
-                {rfp.requirements.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--bg-card)] p-10 text-center text-sm text-[var(--muted)]">
-                    No requirements extracted yet. Use <strong>··· → Re-extract from link</strong> or add one below.
-                  </div>
-                ) : (
-                  <ul className="space-y-2.5">
-                    {rfp.requirements.map((req) => (
-                      <li
-                        key={req.id}
-                        className="rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-4 text-sm"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex min-w-0 items-start gap-3">
-                            <div className="pt-0.5">
-                              <ReqDot status={req.matchStatus} />
-                            </div>
-                            <div className="min-w-0 space-y-1">
-                              <span className="font-mono text-[11px] font-semibold text-[var(--muted)]">
-                                {req.refCode}
-                              </span>
-                              <p className="leading-snug">{req.text}</p>
-                              {req.matchedFactCodes.length > 0 || req.matchNote ? (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-[var(--muted)]">
-                                  {req.matchedFactCodes.map((code) => (
-                                    <code
-                                      key={code}
-                                      className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink)]"
-                                    >
-                                      {code}
-                                    </code>
-                                  ))}
-                                  {req.matchNote ? <span>{req.matchNote}</span> : null}
-                                </div>
-                              ) : null}
-                            </div>
-                          </div>
-                          <select
-                            value={req.matchStatus}
-                            onChange={(e) =>
-                              void handleReqStatus(req.id, e.target.value as MatchStatus)
-                            }
-                            className="shrink-0 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
-                          >
-                            {MATCH_STATUSES.map((st) => (
-                              <option key={st} value={st}>
-                                {MATCH_LABELS[st]}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                <form
-                  onSubmit={(e) => void handleAddRequirement(e)}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    value={newReqText}
-                    onChange={(e) => setNewReqText(e.target.value)}
-                    placeholder="Add requirement or eligibility gate…"
-                    className="h-9 flex-1 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!newReqText.trim()}
-                    className="h-9 rounded-[8px] bg-[var(--primary)] px-4 text-sm font-medium text-[var(--on-primary)] disabled:opacity-60"
-                  >
-                    Add
-                  </button>
-                </form>
-              </div>
             ) : (
               <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-6 text-sm">
                 <div className="grid gap-3 sm:grid-cols-2">
