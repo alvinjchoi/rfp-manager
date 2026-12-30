@@ -214,7 +214,7 @@ export async function scoreRfpRequirements(
               {
                 role: "system",
                 content:
-                  'Evaluate EVERY RFP requirement strictly against the provided Master Profile facts. Never invent capabilities, certifications, or fact codes. Return JSON {"matches":[{"requirementId","status":"covered|partial|gap|unverified","factCodes":["SEC-001"],"note":"concise evidence or exact missing piece"}]}. Rules: (1) "covered" = verified fact(s) directly satisfy the requirement; (2) "partial" = verified adjacent capability exists, name the exact gap in note; (3) "unverified" = only unverified fact(s) apply (cite them); (4) "gap" = no supporting fact. Do not omit any requirementId.',
+                  'Evaluate EVERY RFP requirement strictly against the provided Master Profile facts. Never invent capabilities, certifications, or fact codes. Return JSON {"matches":[{"requirementId","status":"covered|partial|gap|unverified","factCodes":["SEC-001"],"note":"natural 1-sentence rationale"}]}. Rules: (1) "covered" = verified fact(s) directly satisfy the requirement; (2) "partial" = verified adjacent capability exists — state what we have and name the exact gap; (3) "unverified" = only unverified fact(s) apply (cite them); (4) "gap" = no supporting capability. NOTE STYLE: write plain, natural, human sentences referencing real company experience (e.g., "Builds mobile/web ordering and POS integrations since 2019." or "Handles cloud APIs and retail POS, but lacks rail stock-management proof."). NEVER say "in the facts", "No facts mention", "Master Profile", or "provided catalog". Do not omit any requirementId.',
               },
               {
                 role: "user",
