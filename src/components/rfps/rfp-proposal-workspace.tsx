@@ -25,10 +25,10 @@ import {
 } from "lucide-react";
 import {
   MATCH_STATUSES,
-  RFP_STAGES,
   type MatchStatus,
   type RfpStage,
 } from "@/db/schema";
+import { StagePillSelect } from "./stage-pill-select";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { ProposalTheme, ExportReadiness } from "@/lib/export/proposal";
 import type { SubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
@@ -1014,23 +1014,10 @@ export function RfpProposalWorkspace({
 
         {/* Right actions */}
         <div className="relative flex shrink-0 items-center gap-2">
-          <div className="relative inline-flex items-center">
-            <span
-              className={`pointer-events-none absolute left-2.5 size-1.5 rounded-full ${RFP_STAGE_META[rfp.stage].dotClass}`}
-            />
-            <select
-              aria-label="Stage"
-              value={rfp.stage}
-              onChange={(e) => void handleStageChange(e.target.value as RfpStage)}
-              className="h-9 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] pr-3 pl-5 text-[13px] font-medium text-[var(--ink)] outline-none hover:bg-[var(--hover)]"
-            >
-              {RFP_STAGES.map((stage) => (
-                <option key={stage} value={stage}>
-                  {RFP_STAGE_META[stage].label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <StagePillSelect
+            value={rfp.stage}
+            onChange={(stage) => handleStageChange(stage)}
+          />
 
           <button
             type="button"
