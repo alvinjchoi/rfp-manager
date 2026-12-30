@@ -3,6 +3,8 @@ import { createLlmClient, type LlmClient, type LlmConfig } from "@/lib/llm";
 import { loadLlmSettingsRecord } from "@/lib/llm/settings";
 import {
   extractedRequirementSchema,
+  inferMaxPages,
+  inferRfpSize,
   normalizeIsoDate,
   type ExtractedRfpDraft,
 } from "./extract";
@@ -15,6 +17,8 @@ const chunkResponseSchema = z.object({
   dueDate: z.string().nullable().optional(),
   qaDeadline: z.string().nullable().optional(),
   summary: z.string().nullable().optional(),
+  rfpSize: z.enum(["small", "medium", "large"]).nullable().optional(),
+  maxPages: z.number().int().min(1).max(2000).nullable().optional(),
   requirements: z.array(extractedRequirementSchema).max(80).default([]),
 });
 
@@ -51,7 +55,7 @@ export function splitDocumentIntoChunks(
 }
 
 const CHUNK_SYSTEM_PROMPT = `You extract ALL substantive RFP requirements from one chunk of a full solicitation document (PDF, DOCX, or RTM spreadsheet).
-Return strict JSON: {"dueDate":"YYYY-MM-DD|null","qaDeadline":"YYYY-MM-DD|null","summary":"concise excerpt summary|null","requirements":[{"refCode":"optional original ref like BUS-001 or REQ-1","kind":"eligibility|requirement","category":"optional short category","text":"clear requirement text","mandatory":true|false}]}.
+Return strict JSON: {"dueDate":"YYYY-MM-DD|null","qaDeadline":"YYYY-MM-DD|null","summary":"concise excerpt summary|null","rfpSize":"small|medium|large|null","maxPages":null,"requirements":[{"refCode":"optional original ref like BUS-001 or REQ-1","kind":"eligibility|requirement","category":"optional short category","text":"clear requirement text","mandatory":true|false}]}.
 Rules:
 - Extract EVERY distinct substantive requirement, business/functional criterion, technical/security/integration requirement, SLA, deliverable, or mandatory eligibility gate present in this chunk. Do NOT arbitrarily stop at 10 items.
 - Preserve the solicitation's original requirement identifier (e.g., V.E.1.a, BUS-001, T-04) in refCode whenever stated.
@@ -79,17 +83,22 @@ export async function extractAllRequirementsFromDocumentText(
   dueDate: string | null;
   qaDeadline: string | null;
   summary: string | null;
+  rfpSize: "small" | "medium" | "large";
+  maxPages: number | null;
   chunksProcessed: number;
   usedLlm: boolean;
   warning: string | null;
 }> {
   const chunks = splitDocumentIntoChunks(rawText);
+  const heuristicMaxPages = inferMaxPages(rawText);
   if (chunks.length === 0) {
     return {
       requirements: [],
       dueDate: null,
       qaDeadline: null,
       summary: null,
+      rfpSize: "medium",
+      maxPages: null,
       chunksProcessed: 0,
       usedLlm: false,
       warning: "Document text is empty.",
@@ -112,6 +121,8 @@ export async function extractAllRequirementsFromDocumentText(
       dueDate: null,
       qaDeadline: null,
       summary: null,
+      rfpSize: inferRfpSize(rawText, 0, heuristicMaxPages),
+      maxPages: heuristicMaxPages,
       chunksProcessed: chunks.length,
       usedLlm: false,
       warning: "LLM not configured; raw text saved without automated requirement extraction.",
@@ -124,6 +135,9 @@ export async function extractAllRequirementsFromDocumentText(
   let dueDate: string | null = null;
   let qaDeadline: string | null = null;
   let summary: string | null = null;
+  let detectedSize: "small" | "medium" | "large" | null = null;
+  let detectedMaxPages: number | null = heuristicMaxPages;
+  const sizeRank = { small: 1, medium: 2, large: 3 } as const;
   let usedLlm = false;
   const warnings: string[] = [];
   let autoElig = 0;
@@ -165,6 +179,13 @@ export async function extractAllRequirementsFromDocumentText(
     if (!dueDate) dueDate = normalizeIsoDate(parsed.dueDate);
     if (!qaDeadline) qaDeadline = normalizeIsoDate(parsed.qaDeadline);
     if (!summary && parsed.summary?.trim()) summary = parsed.summary.trim().slice(0, 1200);
+    if (!detectedMaxPages && parsed.maxPages) detectedMaxPages = parsed.maxPages;
+    if (
+      parsed.rfpSize &&
+      (!detectedSize || sizeRank[parsed.rfpSize] > sizeRank[detectedSize])
+    ) {
+      detectedSize = parsed.rfpSize;
+    }
 
     for (const req of parsed.requirements) {
       const key = normalizeKey(req.text);
@@ -193,6 +214,10 @@ export async function extractAllRequirementsFromDocumentText(
     dueDate,
     qaDeadline,
     summary,
+    rfpSize:
+      detectedSize ??
+      inferRfpSize(rawText, merged.length, detectedMaxPages),
+    maxPages: detectedMaxPages,
     chunksProcessed: chunks.length,
     usedLlm,
     warning: warnings.length > 0 ? warnings.slice(0, 3).join("; ") : null,

@@ -36,6 +36,8 @@ async function ingestSingleUrl(
     region: input.region ?? draft.region ?? null,
     stage: input.stage,
     priority: input.priority ?? null,
+    rfpSize: draft.rfpSize ?? "medium",
+    maxPages: draft.maxPages ?? null,
     dueDate: input.dueDate ?? draft.dueDate ?? null,
     qaDeadline: draft.qaDeadline ?? null,
     sourceUrl: fetched.finalUrl,

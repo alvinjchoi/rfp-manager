@@ -9,6 +9,7 @@ import {
   rfps,
   type RfpFetchStatus,
   type RfpPriority,
+  type RfpSize,
   type RfpStage,
 } from "@/db/schema";
 import {
@@ -38,6 +39,8 @@ export interface CreateRfpRecordInput {
   stage?: RfpStage;
   decision?: "pending" | "go" | "no_go";
   priority?: RfpPriority | null;
+  rfpSize?: RfpSize;
+  maxPages?: number | null;
   dueDate?: string | null;
   qaDeadline?: string | null;
   submissionFormat?: string | null;
@@ -227,6 +230,8 @@ export function createRfpRecord(
       stage: input.stage ?? "drafting",
       decision: input.decision ?? "pending",
       priority: input.priority ?? null,
+      rfpSize: input.rfpSize ?? "medium",
+      maxPages: input.maxPages ?? null,
       dueDate: input.dueDate ?? null,
       qaDeadline: input.qaDeadline ?? null,
       submissionFormat: input.submissionFormat ?? null,

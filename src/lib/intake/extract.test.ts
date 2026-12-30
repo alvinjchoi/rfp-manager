@@ -3,6 +3,8 @@ import type { LlmClient } from "@/lib/llm";
 import {
   extractHeuristicMetadata,
   extractRfpDraftFromFetchedPage,
+  inferMaxPages,
+  inferRfpSize,
   normalizeIsoDate,
 } from "./extract";
 import type { FetchedPageResult } from "./url-fetcher";
@@ -220,5 +222,15 @@ describe("extractRfpDraftFromFetchedPage", () => {
     expect(result.isRfp).toBe(false);
     expect(result.draft.requirements).toHaveLength(0);
     expect(result.warning).toContain("did not look like an RFP");
+  });
+
+  it("extracts explicit page limits and classifies RFP size tiers", () => {
+    expect(inferMaxPages("Proposals not exceeding 36 single-sided pages.")).toBe(36);
+    expect(inferMaxPages("Maximum length of 20 pages excluding resumes.")).toBe(20);
+    expect(inferMaxPages("No page cap stated here.")).toBeNull();
+
+    expect(inferRfpSize("Request for Information (RFI) for portal", 3, null)).toBe("small");
+    expect(inferRfpSize("Section L and Section M compliance with subcontracting plan", 10, 80)).toBe("large");
+    expect(inferRfpSize("Municipal software platform implementation and training", 7, 36)).toBe("medium");
   });
 });

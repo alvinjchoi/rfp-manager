@@ -80,12 +80,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     title: existing.title,
   });
 
-  if (extracted.dueDate || extracted.qaDeadline) {
-    updateRfp(id, {
-      ...(existing.dueDate ? {} : extracted.dueDate ? { dueDate: extracted.dueDate } : {}),
-      ...(existing.qaDeadline ? {} : extracted.qaDeadline ? { qaDeadline: extracted.qaDeadline } : {}),
-    });
-  }
+  updateRfp(id, {
+    rfpSize: extracted.rfpSize,
+    ...(extracted.maxPages !== null ? { maxPages: extracted.maxPages } : {}),
+    ...(existing.dueDate ? {} : extracted.dueDate ? { dueDate: extracted.dueDate } : {}),
+    ...(existing.qaDeadline ? {} : extracted.qaDeadline ? { qaDeadline: extracted.qaDeadline } : {}),
+  });
 
   let addedCount = 0;
   if (extracted.requirements.length > 0) {

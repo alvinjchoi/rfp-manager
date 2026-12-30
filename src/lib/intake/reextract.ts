@@ -130,6 +130,10 @@ export function mergeReextractedRfpPatch(
       ? existing.qaDeadline
       : chosen.draft.qaDeadline ?? null,
     summary: nextSummary,
+    ...(chosen.draft.rfpSize ? { rfpSize: chosen.draft.rfpSize } : {}),
+    ...(chosen.draft.maxPages !== undefined && chosen.draft.maxPages !== null
+      ? { maxPages: chosen.draft.maxPages }
+      : {}),
     fetchStatus: chosen.fetched.status,
     fetchNote: noteParts.join(" ") || null,
     ...(rawText !== undefined ? { rawText } : {}),
