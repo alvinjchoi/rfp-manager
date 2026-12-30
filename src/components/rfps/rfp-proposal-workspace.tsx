@@ -18,6 +18,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -28,12 +29,14 @@ import {
 } from "@/db/schema";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { ExportReadiness } from "@/lib/export/proposal";
+import type { SubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
 import { RFP_STAGE_META, type RfpDetail } from "@/lib/rfps/types";
 
 interface RfpProposalWorkspaceProps {
   initialRfp: RfpDetail;
   initialSections: ProposalSectionRecord[];
   initialReadiness: ExportReadiness;
+  initialSubmittedPdf: SubmittedPdfMeta | null;
 }
 
 type WorkspaceTab = "proposal" | "summary" | "source";
@@ -190,13 +193,21 @@ export function RfpProposalWorkspace({
   initialRfp,
   initialSections,
   initialReadiness,
+  initialSubmittedPdf,
 }: RfpProposalWorkspaceProps) {
   const router = useRouter();
   const [rfp, setRfp] = useState<RfpDetail>(initialRfp);
   const [sections, setSections] = useState<ProposalSectionRecord[]>(initialSections);
   const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
+  const [submittedPdf, setSubmittedPdf] = useState<SubmittedPdfMeta | null>(
+    initialSubmittedPdf,
+  );
+  const [uploadingPdf, setUploadingPdf] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
-  const [proposalView, setProposalView] = useState<"preview" | "edit">("preview");
+  const [proposalView, setProposalView] = useState<"pdf" | "preview" | "edit">(
+    initialSubmittedPdf ? "pdf" : "preview",
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
   const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
   const [addingReqOpen, setAddingReqOpen] = useState(false);
@@ -259,6 +270,7 @@ export function RfpProposalWorkspace({
     setGenerating(true);
     setBanner(null);
     setTab("proposal");
+    setProposalView("preview");
     try {
       const res = await fetch(`/api/rfps/${rfp.id}/draft`, { method: "POST" });
       const data = (await res.json()) as {
@@ -293,6 +305,52 @@ export function RfpProposalWorkspace({
     } finally {
       setGenerating(false);
     }
+  }
+
+  async function handleUploadPdf(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadingPdf(true);
+    setBanner(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`/api/rfps/${rfp.id}/submitted-pdf`, {
+        method: "POST",
+        body: form,
+      });
+      const data = (await res.json()) as {
+        file?: SubmittedPdfMeta;
+        error?: string;
+      };
+      if (!res.ok || !data.file) {
+        throw new Error(data.error ?? "PDF upload failed");
+      }
+      setSubmittedPdf(data.file);
+      setTab("proposal");
+      setProposalView("pdf");
+      setBanner({ tone: "ok", text: `Uploaded "${data.file.filename}".` });
+      router.refresh();
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "PDF upload failed",
+      });
+    } finally {
+      setUploadingPdf(false);
+    }
+  }
+
+  async function handleDeletePdf() {
+    const res = await fetch(`/api/rfps/${rfp.id}/submitted-pdf`, {
+      method: "DELETE",
+    });
+    if (!res.ok) return;
+    setSubmittedPdf(null);
+    setProposalView("preview");
+    setBanner({ tone: "ok", text: "Removed uploaded PDF." });
+    router.refresh();
   }
 
   async function handleSaveSection(sectionId: string) {
@@ -619,11 +677,30 @@ export function RfpProposalWorkspace({
             <MoreHorizontal className="h-4 w-4" />
           </button>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            onChange={(e) => void handleUploadPdf(e)}
+          />
           {menuOpen ? (
             <div
               ref={menuRef}
               className="absolute top-11 right-0 z-30 w-48 rounded-xl border border-[var(--line-strong)] bg-[var(--bg-card)] p-1.5 text-left shadow-xl"
             >
+              <button
+                type="button"
+                disabled={uploadingPdf}
+                onClick={() => {
+                  setMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[var(--ink)] hover:bg-[var(--hover)] disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {submittedPdf ? "Replace submitted PDF" : "Upload submitted PDF"}
+              </button>
               {rfp.sourceUrl ? (
                 <button
                   type="button"
@@ -945,24 +1022,107 @@ export function RfpProposalWorkspace({
             ) : null}
 
             {tab === "proposal" ? (
-              sections.length === 0 ? (
+              submittedPdf && (proposalView === "pdf" || sections.length === 0) ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+                    <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+                      <span className="truncate font-semibold text-[var(--ink)]">
+                        {submittedPdf.filename}
+                      </span>
+                      <span className="text-xs text-[var(--muted)]">
+                        {Math.max(1, Math.round(submittedPdf.size / 1024))} KB
+                      </span>
+                      {sections.length > 0 ? (
+                        <div
+                          role="radiogroup"
+                          aria-label="Proposal view"
+                          className="inline-flex rounded-[7px] border border-[var(--line)] bg-[var(--bg-card)] p-0.5 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setProposalView("pdf")}
+                            className="rounded-[5px] bg-[var(--selected)] px-2.5 py-1 font-medium text-[var(--ink)]"
+                          >
+                            Submitted PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProposalView("preview")}
+                            className="rounded-[5px] px-2.5 py-1 font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                          >
+                            AI Draft
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={uploadingPdf}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Replace
+                      </button>
+                      <a
+                        href={`/api/rfps/${rfp.id}/submitted-pdf?download=1`}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        PDF
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePdf()}
+                        aria-label="Delete uploaded PDF"
+                        className="grid size-8 place-items-center rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--muted)] hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="overflow-hidden rounded-lg border border-[var(--line)] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_28px_rgba(0,0,0,0.05)]">
+                    <iframe
+                      title={submittedPdf.filename}
+                      src={`/api/rfps/${rfp.id}/submitted-pdf?t=${submittedPdf.uploadedAt}`}
+                      className="h-[78vh] w-full border-0"
+                    />
+                  </div>
+                </div>
+              ) : sections.length === 0 ? (
                 <div className="flex min-h-[46vh] flex-col items-center justify-center gap-4 text-center">
                   <p className="text-sm text-[var(--muted)]">
-                    This opportunity was created without a proposal draft.
+                    This opportunity has no draft or uploaded PDF yet.
                   </p>
-                  <button
-                    type="button"
-                    disabled={generating}
-                    onClick={() => void handleGenerateDraft()}
-                    className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-5 text-sm font-medium text-[var(--ink)] shadow-xs hover:bg-[var(--hover)] disabled:opacity-60"
-                  >
-                    {generating ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
-                    {generating ? "Writing draft…" : "Write the proposal draft"}
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={generating}
+                      onClick={() => void handleGenerateDraft()}
+                      className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-5 text-sm font-medium text-[var(--ink)] shadow-xs hover:bg-[var(--hover)] disabled:opacity-60"
+                    >
+                      {generating ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      {generating ? "Writing draft…" : "Write the proposal draft"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploadingPdf}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-5 text-sm font-medium text-[var(--ink)] hover:bg-[var(--hover)] disabled:opacity-60"
+                    >
+                      {uploadingPdf ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Upload className="h-4 w-4" />
+                      )}
+                      {uploadingPdf ? "Uploading…" : "Upload submitted PDF"}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-4">
