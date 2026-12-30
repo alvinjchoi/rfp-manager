@@ -4,13 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
-  CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
+  GripVertical,
   Loader2,
   MoreHorizontal,
   Printer,
@@ -28,7 +30,7 @@ import {
   type RfpStage,
 } from "@/db/schema";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
-import type { ExportReadiness } from "@/lib/export/proposal";
+import type { ProposalTheme, ExportReadiness } from "@/lib/export/proposal";
 import type { SubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
 import { RFP_STAGE_META, type RfpDetail } from "@/lib/rfps/types";
 
@@ -51,11 +53,50 @@ const MATCH_LABELS: Record<MatchStatus, string> = {
   fail: "Fail",
 };
 
-const QUICK_PROMPTS = [
+const ASK_QUICK_PROMPTS = [
   "What matters most to them?",
   "Which gaps should I address?",
   "What should I ask them?",
 ];
+
+const CHANGE_QUICK_PROMPTS = [
+  "Make the summary shorter",
+  "Emphasize hospitality scale",
+  "Highlight security posture",
+];
+
+const THEME_CONFIG: Record<
+  ProposalTheme,
+  {
+    label: string;
+    headingColor: string;
+    headingFont: string;
+    bodyFont: string;
+    eyebrowColor: string;
+  }
+> = {
+  technical: {
+    label: "Technical theme",
+    headingColor: "text-emerald-800",
+    headingFont: "font-mono",
+    bodyFont: "font-sans",
+    eyebrowColor: "text-emerald-700",
+  },
+  executive: {
+    label: "Executive theme",
+    headingColor: "text-slate-900",
+    headingFont: "font-serif",
+    bodyFont: "font-sans",
+    eyebrowColor: "text-slate-600",
+  },
+  classic: {
+    label: "Classic theme",
+    headingColor: "text-stone-900",
+    headingFont: "font-serif",
+    bodyFont: "font-serif",
+    eyebrowColor: "text-stone-600",
+  },
+};
 
 function FitRingLarge({ covered, total }: { covered: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, Math.max(0, covered / total)) : 0;
@@ -128,7 +169,7 @@ function renderInlineTokens(text: string): React.ReactNode[] {
       return (
         <span
           key={idx}
-          className="rounded bg-red-50 px-1.5 py-0.5 text-[12px] font-medium text-red-700"
+          className="text-[12.5px] font-medium text-amber-700 underline decoration-amber-300 decoration-dotted underline-offset-2"
         >
           {part}
         </span>
@@ -136,12 +177,12 @@ function renderInlineTokens(text: string): React.ReactNode[] {
     }
     if (/^\[[A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*\]$/.test(part)) {
       return (
-        <code
+        <sup
           key={idx}
-          className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[11px] font-medium text-stone-600"
+          className="ml-0.5 font-mono text-[9.5px] font-medium text-stone-400"
         >
           {part}
-        </code>
+        </sup>
       );
     }
     if (/^\*\*[^*]+\*\*$/.test(part)) {
@@ -204,10 +245,26 @@ export function RfpProposalWorkspace({
   );
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
-  const [proposalView, setProposalView] = useState<"pdf" | "preview" | "edit">(
+  const [proposalView, setProposalView] = useState<"pdf" | "preview">(
     initialSubmittedPdf ? "pdf" : "preview",
   );
+  const [theme, setTheme] = useState<ProposalTheme>("technical");
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
+  const [hiddenSectionIds, setHiddenSectionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [detailsSectionId, setDetailsSectionId] = useState<string | null>(null);
+  const [regenSectionId, setRegenSectionId] = useState<string | null>(null);
+  const [undoState, setUndoState] = useState<{
+    sectionId: string;
+    label: string;
+    previousBody?: string;
+    restoreVisibility?: boolean;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
   const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
   const [addingReqOpen, setAddingReqOpen] = useState(false);
@@ -374,6 +431,7 @@ export function RfpProposalWorkspace({
         prev.map((s) => (s.id === sectionId ? data.section! : s)),
       );
       setReadiness(data.readiness);
+      setEditingSectionId(null);
       setBanner({ tone: "ok", text: `Saved "${data.section.title}".` });
     } catch (error) {
       setBanner({
@@ -383,20 +441,6 @@ export function RfpProposalWorkspace({
     } finally {
       setSavingId(null);
     }
-  }
-
-  async function handleDeleteSection(sectionId: string) {
-    const res = await fetch(`/api/rfps/${rfp.id}/sections/${sectionId}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) return;
-    const data = (await res.json()) as { readiness: ExportReadiness };
-    setSections((prev) => {
-      const next = prev.filter((s) => s.id !== sectionId);
-      if (activeSectionId === sectionId) setActiveSectionId(next[0]?.id ?? null);
-      return next;
-    });
-    setReadiness(data.readiness);
   }
 
   async function handleStageChange(stage: RfpStage) {
@@ -506,10 +550,107 @@ export function RfpProposalWorkspace({
     if (res.ok) await refreshRfp();
   }
 
+  async function handleUndo() {
+    if (!undoState) return;
+    const snap = undoState;
+    setUndoState(null);
+    if (snap.restoreVisibility) {
+      setHiddenSectionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(snap.sectionId);
+        return next;
+      });
+      return;
+    }
+    if (snap.previousBody !== undefined) {
+      const res = await fetch(`/api/rfps/${rfp.id}/sections/${snap.sectionId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ bodyMarkdown: snap.previousBody }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          section: ProposalSectionRecord;
+          readiness: ExportReadiness;
+        };
+        setSections((prev) =>
+          prev.map((s) => (s.id === snap.sectionId ? data.section : s)),
+        );
+        setDraftBodies((prev) => ({
+          ...prev,
+          [snap.sectionId]: data.section.bodyMarkdown,
+        }));
+        setReadiness(data.readiness);
+      }
+    }
+  }
+
+  function handleMoveSection(sectionId: string, dir: -1 | 1) {
+    setSections((prev) => {
+      const idx = prev.findIndex((s) => s.id === sectionId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved!);
+      return copy;
+    });
+  }
+
+  async function handleRegenerateSection(section: ProposalSectionRecord) {
+    setRegenSectionId(section.id);
+    const prevBody = section.bodyMarkdown;
+    try {
+      const res = await fetch(`/api/rfps/${rfp.id}/assistant`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode: "change",
+          prompt:
+            "Tighten and polish this section so it reads cleanly and persuasively while strictly keeping verified [CODE] citations and [GAP: ...] markers where evidence is missing.",
+          sectionId: section.id,
+        }),
+      });
+      const data = (await res.json()) as {
+        section?: ProposalSectionRecord;
+        readiness?: ExportReadiness;
+        error?: string;
+      };
+      if (!res.ok || !data.section || !data.readiness) {
+        throw new Error(data.error ?? "Regeneration failed");
+      }
+      setSections((prev) =>
+        prev.map((s) => (s.id === data.section!.id ? data.section! : s)),
+      );
+      setDraftBodies((prev) => ({
+        ...prev,
+        [data.section!.id]: data.section!.bodyMarkdown,
+      }));
+      setReadiness(data.readiness);
+      setUndoState({
+        sectionId: section.id,
+        label: `Regenerated "${section.title.slice(0, 36)}"`,
+        previousBody: prevBody,
+      });
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Regeneration failed",
+      });
+    } finally {
+      setRegenSectionId(null);
+    }
+  }
+
   async function sendComposer(promptOverride?: string, modeOverride?: "ask" | "change") {
     const prompt = (promptOverride ?? composerInput).trim();
     const mode = modeOverride ?? composerMode;
     if (!prompt || composerSending) return;
+
+    const targetPrev =
+      mode === "change"
+        ? sections.find((s) => s.id === (activeSectionId ?? sections[0]?.id))
+        : undefined;
 
     setComposerSending(true);
     setBanner(null);
@@ -544,8 +685,16 @@ export function RfpProposalWorkspace({
         }));
         setReadiness(data.readiness);
         setTab("proposal");
+        setProposalView("preview");
+        setUndoState({
+          sectionId: data.section.id,
+          label: prompt,
+          previousBody: targetPrev?.bodyMarkdown,
+        });
+        setAssistantReply(null);
+      } else {
+        setAssistantReply({ mode, prompt, answer: data.answer });
       }
-      setAssistantReply({ mode, prompt, answer: data.answer });
     } catch (error) {
       setBanner({
         tone: "error",
@@ -1126,62 +1275,107 @@ export function RfpProposalWorkspace({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Dossier-style slim document toolbar above the white paper sheet */}
+                  {/* Dossier-style slim document toolbar: Tailored proposal · Theme ▾ · Sections ▾ · ↓ PDF */}
                   <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-                    <div className="flex flex-wrap items-center gap-3 text-[13px]">
+                    <div className="relative flex flex-wrap items-center gap-3 text-[13px]">
                       <span className="font-semibold text-[var(--ink)]">
                         Tailored proposal
                       </span>
-                      <div
-                        role="radiogroup"
-                        aria-label="Proposal view"
-                        className="inline-flex rounded-[7px] border border-[var(--line)] bg-[var(--bg-card)] p-0.5 text-xs"
-                      >
+
+                      <div className="relative">
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={proposalView === "preview"}
-                          onClick={() => setProposalView("preview")}
-                          className={`rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
-                            proposalView === "preview"
-                              ? "bg-[var(--selected)] text-[var(--ink)]"
-                              : "text-[var(--muted)] hover:text-[var(--ink)]"
-                          }`}
+                          onClick={() => {
+                            setThemeMenuOpen((prev) => !prev);
+                            setSectionsMenuOpen(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)]"
                         >
-                          Preview
+                          {THEME_CONFIG[theme].label}
+                          <ChevronDown className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={proposalView === "edit"}
-                          onClick={() => setProposalView("edit")}
-                          className={`rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
-                            proposalView === "edit"
-                              ? "bg-[var(--selected)] text-[var(--ink)]"
-                              : "text-[var(--muted)] hover:text-[var(--ink)]"
-                          }`}
-                        >
-                          Edit
-                        </button>
+                        {themeMenuOpen ? (
+                          <div className="absolute top-8 left-0 z-30 w-44 rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-1 shadow-lg">
+                            {(Object.keys(THEME_CONFIG) as ProposalTheme[]).map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => {
+                                  setTheme(t);
+                                  setThemeMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs ${
+                                  theme === t
+                                    ? "bg-[var(--selected)] font-medium text-[var(--ink)]"
+                                    : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+                                }`}
+                              >
+                                {THEME_CONFIG[t].label}
+                                {theme === t ? <Check className="h-3 w-3" /> : null}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
-                      {readiness.ready ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Ready
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 dark:text-amber-300">
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          {readiness.totalGaps} GAP
-                          {readiness.unknownCitations.length > 0
-                            ? ` · ${readiness.unknownCitations.length} unknown`
-                            : ""}
-                        </span>
-                      )}
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSectionsMenuOpen((prev) => !prev);
+                            setThemeMenuOpen(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+                        >
+                          Sections
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+                        {sectionsMenuOpen ? (
+                          <div className="absolute top-8 left-0 z-30 max-h-72 w-64 overflow-y-auto rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-1.5 shadow-lg">
+                            {sections.map((s) => {
+                              const hidden = hiddenSectionIds.has(s.id);
+                              return (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setHiddenSectionIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(s.id)) next.delete(s.id);
+                                      else next.add(s.id);
+                                      return next;
+                                    })
+                                  }
+                                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--hover)]"
+                                >
+                                  <span
+                                    className={`truncate ${
+                                      hidden
+                                        ? "text-[var(--muted)] line-through"
+                                        : "text-[var(--ink)]"
+                                    }`}
+                                  >
+                                    {s.title}
+                                  </span>
+                                  <span className="shrink-0 text-[10.5px] text-[var(--muted)]">
+                                    {hidden ? "Show" : "Hide"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <span className="text-xs text-[var(--muted)]">
+                        {readiness.ready
+                          ? "Ready"
+                          : `${readiness.totalGaps} gap${readiness.totalGaps === 1 ? "" : "s"}`}
+                      </span>
                     </div>
 
                     <a
-                      href={`/api/rfps/${rfp.id}/export?format=pdf`}
+                      href={`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)]"
@@ -1191,173 +1385,301 @@ export function RfpProposalWorkspace({
                     </a>
                   </div>
 
-                  {proposalView === "preview" ? (
-                    <div className="mx-auto max-w-[780px] rounded-md border border-stone-200/80 bg-white px-10 py-11 text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_28px_rgba(0,0,0,0.05)] sm:px-14 sm:py-12">
-                      {/* Crisp cover header */}
-                      <header className="border-b-2 border-stone-900 pb-5">
-                        <p className="text-[11px] font-semibold tracking-[0.08em] text-teal-700 uppercase">
-                          Proposal Draft
-                        </p>
-                        <h2 className="mt-1.5 font-serif text-[26px] font-semibold leading-tight tracking-tight text-stone-900">
-                          {rfp.title}
-                        </h2>
-                        <p className="mt-2 text-xs text-stone-500">
-                          {[
-                            rfp.issuer || "Issuer TBD",
-                            rfp.region,
-                            rfp.dueDate ? `Bid due ${rfp.dueDate}` : null,
-                            `Coverage ${rfp.requirementsCovered}/${rfp.requirementsTotal}`,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
-                      </header>
+                  {/* Direct-on-paper Dossier document editor */}
+                  <div
+                    className={`mx-auto max-w-[780px] rounded-md border border-stone-200/80 bg-white px-10 py-11 text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_28px_rgba(0,0,0,0.05)] sm:px-14 sm:py-12 ${THEME_CONFIG[theme].bodyFont}`}
+                  >
+                    {/* Crisp header block with subtle hover Edit pill */}
+                    <header className="group relative -mx-4 rounded-xl bg-stone-50/70 px-4 py-4">
+                      <button
+                        type="button"
+                        onClick={() => setTab("summary")}
+                        className="absolute top-3 right-3 rounded-md bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
+                      >
+                        Edit
+                      </button>
+                      <h2
+                        className={`text-[28px] font-bold leading-tight tracking-tight text-stone-900 ${THEME_CONFIG[theme].headingFont}`}
+                      >
+                        {rfp.title}
+                      </h2>
+                      <p
+                        className={`mt-1 text-[13.5px] font-medium ${THEME_CONFIG[theme].eyebrowColor}`}
+                      >
+                        {rfp.issuer || "Prepared by Crave Up, Inc."}
+                      </p>
+                      <p className="mt-2 text-[11.5px] text-stone-500">
+                        {[
+                          rfp.region,
+                          rfp.dueDate ? `Bid due ${rfp.dueDate}` : null,
+                          rfp.qaDeadline ? `Q&A ${rfp.qaDeadline}` : null,
+                          `${rfp.requirementsCovered}/${rfp.requirementsTotal} covered`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </header>
 
-                      {/* Typeset sections */}
-                      <div className="mt-7 space-y-6">
-                        {sections.map((section) => {
+                    {/* Sections with Dossier dark floating inline toolbar on hover/selection */}
+                    <div className="mt-8 space-y-7">
+                      {sections
+                        .filter((s) => !hiddenSectionIds.has(s.id))
+                        .map((section, visibleIdx, visibleList) => {
                           const selected = activeSection?.id === section.id;
+                          const isEditing = editingSectionId === section.id;
+                          const showDetails = detailsSectionId === section.id;
+                          const isRegen = regenSectionId === section.id;
                           return (
                             <section
                               key={section.id}
                               onClick={() => setActiveSectionId(section.id)}
-                              className={`cursor-pointer rounded-md px-2 py-1.5 -mx-2 transition-colors ${
-                                selected
-                                  ? "bg-stone-50/90 ring-1 ring-stone-200"
-                                  : "hover:bg-stone-50/60"
-                              }`}
-                              title="Click to target this section in Change mode"
+                              className="group relative"
                             >
-                              <h3 className="border-b border-stone-200 pb-1 text-[13.5px] font-bold tracking-tight text-teal-800">
+                              {/* Heading with thin crisp bottom hairline */}
+                              <h3
+                                className={`border-b border-stone-900 pb-1 text-[14px] font-bold tracking-tight ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
+                              >
                                 {section.title}
                               </h3>
-                              <div className="mt-2">
-                                {renderProposalBodyNodes(section.bodyMarkdown)}
+
+                              {/* Floating dark pill toolbar (appears on hover or selection) */}
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={`absolute -top-4 right-1 z-10 inline-flex items-center gap-0.5 rounded-lg bg-[#1d1c1a] px-1.5 py-1 text-[11px] font-medium text-[#fbfaf7] shadow-lg transition-opacity ${
+                                  selected || isEditing
+                                    ? "opacity-100"
+                                    : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
+                                }`}
+                              >
+                                <span
+                                  className="px-1 text-stone-400"
+                                  aria-hidden="true"
+                                >
+                                  <GripVertical className="h-3 w-3" />
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingSectionId(
+                                      isEditing ? null : section.id,
+                                    )
+                                  }
+                                  className="rounded px-2 py-0.5 hover:bg-white/15"
+                                >
+                                  {isEditing ? "Done" : "Edit"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDetailsSectionId(
+                                      showDetails ? null : section.id,
+                                    )
+                                  }
+                                  className="rounded px-2 py-0.5 hover:bg-white/15"
+                                >
+                                  Details
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isRegen}
+                                  onClick={() =>
+                                    void handleRegenerateSection(section)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 hover:bg-white/15 disabled:opacity-50"
+                                >
+                                  {isRegen ? (
+                                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                  ) : null}
+                                  Regenerate
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveSectionId(section.id);
+                                    setComposerMode("change");
+                                    composerInputRef.current?.focus();
+                                  }}
+                                  className="rounded px-2 py-0.5 hover:bg-white/15"
+                                >
+                                  Ask AI
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setHiddenSectionIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(section.id);
+                                      return next;
+                                    });
+                                    setUndoState({
+                                      sectionId: section.id,
+                                      label: `Left out "${section.title.slice(0, 32)}"`,
+                                      restoreVisibility: true,
+                                    });
+                                  }}
+                                  className="rounded px-2 py-0.5 hover:bg-white/15"
+                                >
+                                  Leave out
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={visibleIdx === 0}
+                                  onClick={() => handleMoveSection(section.id, -1)}
+                                  aria-label="Move up"
+                                  className="rounded p-1 hover:bg-white/15 disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={visibleIdx === visibleList.length - 1}
+                                  onClick={() => handleMoveSection(section.id, 1)}
+                                  aria-label="Move down"
+                                  className="rounded p-1 hover:bg-white/15 disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </div>
+
+                              {/* Optional Details strip */}
+                              {showDetails ? (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-stone-600"
+                                >
+                                  <span className="font-medium text-stone-800">
+                                    Evidence:
+                                  </span>
+                                  {section.citedFactCodes.length > 0 ? (
+                                    section.citedFactCodes.map((code) => (
+                                      <code
+                                        key={code}
+                                        className="rounded bg-white px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-stone-700 ring-1 ring-stone-200"
+                                      >
+                                        {code}
+                                      </code>
+                                    ))
+                                  ) : (
+                                    <span>none</span>
+                                  )}
+                                  {section.gapCount > 0 ? (
+                                    <span className="ml-2 font-medium text-amber-700">
+                                      {section.gapCount} open [GAP]
+                                    </span>
+                                  ) : null}
+                                  {section.unknownCodes.length > 0 ? (
+                                    <span className="ml-2 font-medium text-red-700">
+                                      Unknown: {section.unknownCodes.join(", ")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
+
+                              {/* Content block with crisp 1.5px dark frame on hover/selection */}
+                              <div
+                                className={`-mx-3 mt-1.5 rounded-lg border-[1.5px] px-3 py-2 transition-colors ${
+                                  selected || isEditing
+                                    ? "border-stone-900"
+                                    : "border-transparent group-hover:border-stone-900/70"
+                                }`}
+                              >
+                                {isEditing ? (
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="space-y-2"
+                                  >
+                                    <textarea
+                                      autoFocus
+                                      rows={7}
+                                      value={draftBodies[section.id] ?? ""}
+                                      onChange={(e) =>
+                                        setDraftBodies((prev) => ({
+                                          ...prev,
+                                          [section.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full rounded-md border border-stone-200 bg-stone-50 p-3 text-[13px] leading-relaxed text-stone-900 outline-none focus:border-stone-400"
+                                    />
+                                    <div className="flex items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDraftBodies((prev) => ({
+                                            ...prev,
+                                            [section.id]: section.bodyMarkdown,
+                                          }));
+                                          setEditingSectionId(null);
+                                        }}
+                                        className="rounded-md px-2.5 py-1 text-xs text-stone-500 hover:bg-stone-100"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={savingId === section.id}
+                                        onClick={() =>
+                                          void handleSaveSection(section.id)
+                                        }
+                                        className="rounded-md bg-stone-900 px-3 py-1 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                                      >
+                                        {savingId === section.id
+                                          ? "Saving…"
+                                          : "Save"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  renderProposalBodyNodes(section.bodyMarkdown)
+                                )}
                               </div>
                             </section>
                           );
                         })}
-                      </div>
+                    </div>
 
-                      {/* Requirements Matrix summary inside the live PDF preview */}
-                      {rfp.requirements.length > 0 ? (
-                        <section className="mt-9 border-t border-stone-200 pt-6">
-                          <h3 className="text-[13.5px] font-bold tracking-tight text-teal-800">
-                            Requirements Matrix
-                          </h3>
-                          <table className="mt-3 w-full border-collapse text-left text-[11.5px]">
-                            <thead>
-                              <tr className="border-b border-stone-300 text-stone-500">
-                                <th className="py-1.5 pr-3 font-semibold">Ref</th>
-                                <th className="py-1.5 pr-3 font-semibold">Requirement</th>
-                                <th className="py-1.5 pr-3 font-semibold">Status</th>
-                                <th className="py-1.5 font-semibold">Evidence</th>
+                    {/* Requirements Matrix table */}
+                    {rfp.requirements.length > 0 ? (
+                      <section className="mt-10 border-t border-stone-200 pt-6">
+                        <h3
+                          className={`text-[13.5px] font-bold tracking-tight ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
+                        >
+                          Requirements Matrix
+                        </h3>
+                        <table className="mt-3 w-full border-collapse text-left text-[11.5px]">
+                          <thead>
+                            <tr className="border-b border-stone-300 text-stone-500">
+                              <th className="py-1.5 pr-3 font-semibold">Ref</th>
+                              <th className="py-1.5 pr-3 font-semibold">
+                                Requirement
+                              </th>
+                              <th className="py-1.5 pr-3 font-semibold">
+                                Status
+                              </th>
+                              <th className="py-1.5 font-semibold">Evidence</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-stone-100">
+                            {rfp.requirements.map((req) => (
+                              <tr key={req.id}>
+                                <td className="py-2 pr-3 font-mono text-[10.5px] text-stone-500">
+                                  {req.refCode}
+                                </td>
+                                <td className="py-2 pr-3 text-stone-800">
+                                  {req.text}
+                                </td>
+                                <td className="py-2 pr-3 whitespace-nowrap text-stone-600">
+                                  {MATCH_LABELS[req.matchStatus]}
+                                </td>
+                                <td className="py-2 font-mono text-[10.5px] text-stone-500">
+                                  {req.matchedFactCodes.join(", ") || "—"}
+                                </td>
                               </tr>
-                            </thead>
-                            <tbody className="divide-y divide-stone-100">
-                              {rfp.requirements.map((req) => (
-                                <tr key={req.id}>
-                                  <td className="py-2 pr-3 font-mono text-[10.5px] text-stone-500">
-                                    {req.refCode}
-                                  </td>
-                                  <td className="py-2 pr-3 text-stone-800">
-                                    {req.text}
-                                  </td>
-                                  <td className="py-2 pr-3 whitespace-nowrap text-stone-600">
-                                    {MATCH_LABELS[req.matchStatus]}
-                                  </td>
-                                  <td className="py-2 font-mono text-[10.5px] text-stone-500">
-                                    {req.matchedFactCodes.join(", ") || "—"}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </section>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {sections.map((section) => {
-                    const selected = activeSection?.id === section.id;
-                    return (
-                      <article
-                        key={section.id}
-                        onClick={() => setActiveSectionId(section.id)}
-                        className={`space-y-3 rounded-xl border bg-[var(--bg-card)] p-5 transition-colors ${
-                          selected
-                            ? "border-[var(--primary)]/40 shadow-xs"
-                            : "border-[var(--line)]"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 space-y-1.5">
-                            <h2 className="text-[15px] font-semibold text-[var(--ink)]">
-                              {section.title}
-                            </h2>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              {section.citedFactCodes.map((code) => (
-                                <code
-                                  key={code}
-                                  className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink)]"
-                                >
-                                  {code}
-                                </code>
-                              ))}
-                              {section.gapCount > 0 ? (
-                                <span className="rounded bg-red-100 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
-                                  {section.gapCount} GAP
-                                </span>
-                              ) : null}
-                              {section.unknownCodes.length > 0 ? (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                                  Unknown: {section.unknownCodes.join(", ")}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={savingId === section.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleSaveSection(section.id);
-                              }}
-                              className="rounded-[7px] border border-[var(--line-strong)] px-3 py-1 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
-                            >
-                              {savingId === section.id ? "Saving…" : "Save"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleDeleteSection(section.id);
-                              }}
-                              className="rounded p-1 text-[var(--muted)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
-                              aria-label={`Delete ${section.title}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <textarea
-                          rows={6}
-                          value={draftBodies[section.id] ?? ""}
-                          onChange={(e) =>
-                            setDraftBodies((prev) => ({
-                              ...prev,
-                              [section.id]: e.target.value,
-                            }))
-                          }
-                          className="w-full rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] px-3.5 py-3 text-[13.5px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--line-strong)]"
-                        />
-                      </article>
-                    );
-                  })}
-                    </div>
-                  )}
+                            ))}
+                          </tbody>
+                        </table>
+                      </section>
+                    ) : null}
+                  </div>
                 </div>
               )
             ) : tab === "summary" ? (
@@ -1498,15 +1820,42 @@ export function RfpProposalWorkspace({
             </div>
           ) : null}
 
+          {undoState ? (
+            <div className="mx-auto flex w-fit items-center gap-3 rounded-xl border border-[var(--line-strong)] bg-[var(--bg-card)] px-3.5 py-2 text-xs shadow-md">
+              <span className="inline-flex items-center gap-1.5 text-[var(--ink)]">
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                Changed: &ldquo;{undoState.label}&rdquo;
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleUndo()}
+                className="font-semibold text-[var(--ink)] underline underline-offset-2 hover:opacity-80"
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => setUndoState(null)}
+                aria-label="Dismiss undo"
+                className="text-[var(--muted)] hover:text-[var(--ink)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
+
           <div className="rounded-2xl border border-[var(--line-strong)] bg-[var(--bg-card)] p-3 shadow-lg">
             <div className="mb-2.5 flex items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                {QUICK_PROMPTS.map((q) => (
+                {(composerMode === "change"
+                  ? CHANGE_QUICK_PROMPTS
+                  : ASK_QUICK_PROMPTS
+                ).map((q) => (
                   <button
                     key={q}
                     type="button"
                     disabled={composerSending}
-                    onClick={() => void sendComposer(q, "ask")}
+                    onClick={() => void sendComposer(q, composerMode)}
                     className="rounded-full border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--ink)] disabled:opacity-50"
                   >
                     {q}
@@ -1558,12 +1907,13 @@ export function RfpProposalWorkspace({
             >
               <Sparkles className="h-4 w-4 shrink-0 text-[var(--muted)]" />
               <input
+                ref={composerInputRef}
                 type="text"
                 value={composerInput}
                 onChange={(e) => setComposerInput(e.target.value)}
                 placeholder={
                   composerMode === "change" && activeSection
-                    ? `Rewrite "${activeSection.title.slice(0, 42)}"…`
+                    ? `Ask for a change to "${activeSection.title.slice(0, 32)}", e.g. "sound more confident"`
                     : "Ask about this RFP, or how you fit it"
                 }
                 className="h-8 flex-1 bg-transparent text-sm text-[var(--ink)] outline-none placeholder:text-[var(--muted)]"

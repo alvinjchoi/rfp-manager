@@ -6,6 +6,7 @@ import {
   buildProposalMarkdown,
   buildRequirementsMatrixCsv,
   buildRequirementsMatrixMarkdown,
+  type ProposalTheme,
 } from "@/lib/export/proposal";
 import { getRfpById } from "@/lib/rfps/repository";
 
@@ -70,7 +71,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
     case "pdf-html": {
       const autoPrint = request.nextUrl.searchParams.get("print") === "1";
-      const html = buildPrintableProposalHtml(rfp, sections, autoPrint);
+      const rawTheme = request.nextUrl.searchParams.get("theme");
+      const theme: ProposalTheme =
+        rawTheme === "executive" || rawTheme === "classic" ? rawTheme : "technical";
+      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme);
       return new NextResponse(html, {
         status: 200,
         headers: {
@@ -80,7 +84,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
       });
     }
     case "pdf": {
-      const html = buildPrintableProposalHtml(rfp, sections, false)
+      const rawTheme = request.nextUrl.searchParams.get("theme");
+      const theme: ProposalTheme =
+        rawTheme === "executive" || rawTheme === "classic" ? rawTheme : "technical";
+      const html = buildPrintableProposalHtml(rfp, sections, false, theme)
         .replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
       const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();
       if (browserBaseUrl) {

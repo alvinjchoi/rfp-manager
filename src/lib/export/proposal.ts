@@ -182,11 +182,33 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
     .join("\n");
 }
 
+export type ProposalTheme = "technical" | "executive" | "classic";
+
+const THEME_ACCENT: Record<ProposalTheme, { color: string; font: string; headingFont: string }> = {
+  technical: {
+    color: "#0f766e",
+    font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    headingFont: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  },
+  executive: {
+    color: "#1e3a5f",
+    font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    headingFont: 'Georgia, "Times New Roman", serif',
+  },
+  classic: {
+    color: "#1d1c1a",
+    font: 'Georgia, "Times New Roman", serif',
+    headingFont: 'Georgia, "Times New Roman", serif',
+  },
+};
+
 export function buildPrintableProposalHtml(
   rfp: RfpDetail,
   sections: ProposalSectionRecord[],
   autoPrint = false,
+  theme: ProposalTheme = "technical",
 ): string {
+  const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.technical;
   const readiness = getExportReadiness(sections);
   const sectionsHtml = sections
     .map(
@@ -237,20 +259,20 @@ export function buildPrintableProposalHtml(
   <style>
     @page { margin: 0.65in; }
     * { box-sizing: border-box; }
-    body { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1d1c1a; background: #ffffff; line-height: 1.55; max-width: 780px; margin: 0 auto; padding: 28px 24px; font-size: 13px; }
+    body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.55; max-width: 780px; margin: 0 auto; padding: 28px 24px; font-size: 12.5px; }
     .doc-header { border-bottom: 1.5px solid #1d1c1a; padding-bottom: 14px; margin-bottom: 22px; }
-    .eyebrow { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #0f766e; font-weight: 600; margin-bottom: 6px; }
-    h1 { font-family: Georgia, "Times New Roman", serif; font-size: 26px; margin: 0 0 8px; line-height: 1.2; font-weight: 600; }
-    h2 { font-size: 13.5px; font-weight: 700; color: #0f766e; margin: 22px 0 8px; border-bottom: 1px solid rgba(29,28,26,0.12); padding-bottom: 4px; page-break-after: avoid; }
-    p { margin: 0 0 10px; }
-    ul { margin: 6px 0 10px; padding-left: 18px; }
+    .eyebrow { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: ${palette.color}; font-weight: 600; margin-bottom: 6px; }
+    h1 { font-family: ${palette.headingFont}; font-size: 25px; margin: 0 0 6px; line-height: 1.2; font-weight: 700; }
+    h2 { font-family: ${palette.headingFont}; font-size: 13.5px; font-weight: 700; color: ${palette.color}; margin: 22px 0 8px; border-bottom: 1px solid #1d1c1a; padding-bottom: 4px; page-break-after: avoid; }
+    p { margin: 0 0 9px; }
+    ul { margin: 5px 0 9px; padding-left: 18px; }
     li { margin-bottom: 4px; }
     .meta { font-size: 11.5px; color: #69655d; }
     .warning { font-size: 11.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin-bottom: 18px; }
     .proposal-section { page-break-inside: avoid; }
-    code.cite { font-family: ui-monospace, monospace; font-size: 0.85em; color: #475569; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
-    span.gap { font-size: 0.88em; font-weight: 600; background: #fef2f2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
-    .sources { font-size: 10.5px; color: #69655d; margin-top: 6px; }
+    code.cite { font-family: ui-monospace, monospace; font-size: 0.8em; color: #64748b; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+    span.gap { font-size: 0.85em; font-weight: 600; background: #fef2f2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
+    .sources { font-size: 10px; color: #69655d; margin-top: 6px; }
     .sources code { font-family: ui-monospace, monospace; background: #f4f2ec; padding: 1px 4px; border-radius: 3px; }
     table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
     th, td { border: 1px solid rgba(29,28,26,0.14); padding: 6px 8px; text-align: left; vertical-align: top; }
@@ -263,7 +285,7 @@ export function buildPrintableProposalHtml(
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
   <div class="doc-header">
-    <div class="eyebrow">Proposal Draft</div>
+    <div class="eyebrow">Tailored Proposal</div>
     <h1>${escapeHtml(rfp.title)}</h1>
     <div class="meta">
       ${escapeHtml(rfp.issuer ?? "Issuer TBD")} ·
