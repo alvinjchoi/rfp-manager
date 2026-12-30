@@ -218,4 +218,41 @@ describe("draft validator and generator", () => {
     );
     expect(hidden?.excluded).toBe(true);
   });
+
+  it("adapts generated sections to small vs large RFP tiers", async () => {
+    const handle = createTestDb();
+    createFact(
+      {
+        code: "CO-001",
+        category: "company_overview",
+        title: "Acme",
+        content: "Public sector software.",
+        verified: true,
+      },
+      handle,
+    );
+    const rfp = createRfpRecord(
+      {
+        title: "Tiered RFP",
+        stage: "drafting",
+        requirements: [{ text: "Cloud hosting", mandatory: true }],
+      },
+      handle,
+    );
+
+    const small = await generateProposalDraft(rfp.id, {
+      handle,
+      tier: "small",
+    });
+    expect(small.sections).toHaveLength(3);
+    expect(small.sections[1]?.title).toContain("Approach, Scope");
+
+    const large = await generateProposalDraft(rfp.id, {
+      handle,
+      tier: "large",
+      maxPages: 36,
+    });
+    expect(large.sections.some((s) => s.title.includes("Subcontracting"))).toBe(true);
+    expect(large.sections.some((s) => s.title.includes("Section L/M"))).toBe(true);
+  });
 });

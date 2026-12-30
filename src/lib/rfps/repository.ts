@@ -85,6 +85,8 @@ function toRfpListItem(
     stage: row.stage,
     decision: row.decision,
     priority: row.priority,
+    rfpSize: row.rfpSize ?? "medium",
+    maxPages: row.maxPages ?? null,
     dueDate: row.dueDate,
     qaDeadline: row.qaDeadline,
     sourceUrl: row.sourceUrl,
@@ -289,6 +291,9 @@ export function updateRfp(
       decision: parsed.decision ?? existing.decision,
       priority:
         parsed.priority !== undefined ? parsed.priority : existing.priority,
+      rfpSize: parsed.rfpSize ?? existing.rfpSize,
+      maxPages:
+        parsed.maxPages !== undefined ? parsed.maxPages : existing.maxPages,
       dueDate: parsed.dueDate !== undefined ? parsed.dueDate : existing.dueDate,
       qaDeadline:
         parsed.qaDeadline !== undefined

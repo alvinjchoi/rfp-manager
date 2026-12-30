@@ -29,6 +29,13 @@
       "when": 1798601800000,
       "tag": "0003_library_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798603000000,
+      "tag": "0004_rfp_size_and_jobs",
+      "breakpoints": true
     }
   ]
 }

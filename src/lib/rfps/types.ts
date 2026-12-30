@@ -5,12 +5,14 @@ import {
   RFP_DECISIONS,
   RFP_FETCH_STATUSES,
   RFP_PRIORITIES,
+  RFP_SIZES,
   RFP_STAGES,
   type MatchStatus,
   type RequirementKind,
   type RfpDecision,
   type RfpFetchStatus,
   type RfpPriority,
+  type RfpSize,
   type RfpStage,
 } from "@/db/schema";
 
@@ -104,6 +106,8 @@ export const createRfpSchema = z.object({
   stage: z.enum(RFP_STAGES).default("drafting"),
   decision: z.enum(RFP_DECISIONS).default("pending"),
   priority: z.enum(RFP_PRIORITIES).nullable().optional(),
+  rfpSize: z.enum(RFP_SIZES).default("medium"),
+  maxPages: z.number().int().min(1).max(2000).nullable().optional(),
   dueDate: optionalText(60),
   qaDeadline: optionalText(60),
   submissionFormat: optionalText(200),
@@ -124,6 +128,8 @@ export const updateRfpSchema = z.object({
   stage: z.enum(RFP_STAGES).optional(),
   decision: z.enum(RFP_DECISIONS).optional(),
   priority: z.enum(RFP_PRIORITIES).nullable().optional(),
+  rfpSize: z.enum(RFP_SIZES).optional(),
+  maxPages: z.number().int().min(1).max(2000).nullable().optional(),
   dueDate: optionalText(60),
   qaDeadline: optionalText(60),
   submissionFormat: optionalText(200),
@@ -178,6 +184,8 @@ export interface RfpListItem {
   stage: RfpStage;
   decision: RfpDecision;
   priority: RfpPriority | null;
+  rfpSize: RfpSize;
+  maxPages: number | null;
   dueDate: string | null;
   qaDeadline: string | null;
   sourceUrl: string | null;

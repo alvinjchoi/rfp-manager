@@ -86,6 +86,9 @@ export const facts = sqliteTable(
   ],
 );
 
+export const RFP_SIZES = ["small", "medium", "large"] as const;
+export type RfpSize = (typeof RFP_SIZES)[number];
+
 export const rfps = sqliteTable(
   "rfps",
   {
@@ -99,6 +102,8 @@ export const rfps = sqliteTable(
     submissionFormat: text("submission_format"),
     region: text("region"),
     priority: text("priority").$type<RfpPriority>(),
+    rfpSize: text("rfp_size").$type<RfpSize>().notNull().default("medium"),
+    maxPages: integer("max_pages"),
     sourceUrl: text("source_url"),
     supportingUrl: text("supporting_url"),
     fetchStatus: text("fetch_status").$type<RfpFetchStatus>().default("manual"),
@@ -229,3 +234,27 @@ export const libraryAttachments = sqliteTable("library_attachments", {
     .default(false),
   createdAt: integer("created_at").notNull(),
 });
+
+export const DRAFT_JOB_STATUSES = ["running", "completed", "failed"] as const;
+export type DraftJobStatus = (typeof DRAFT_JOB_STATUSES)[number];
+
+export const draftJobs = sqliteTable(
+  "draft_jobs",
+  {
+    id: text("id").primaryKey(),
+    rfpId: text("rfp_id")
+      .notNull()
+      .references(() => rfps.id, { onDelete: "cascade" }),
+    status: text("status").$type<DraftJobStatus>().notNull().default("running"),
+    tier: text("tier").$type<RfpSize>().notNull().default("medium"),
+    totalSteps: integer("total_steps").notNull().default(0),
+    completedSteps: integer("completed_steps").notNull().default(0),
+    currentLabel: text("current_label"),
+    usedLlm: integer("used_llm", { mode: "boolean" }).notNull().default(false),
+    warning: text("warning"),
+    error: text("error"),
+    startedAt: integer("started_at").notNull(),
+    finishedAt: integer("finished_at"),
+  },
+  (table) => [index("draft_jobs_rfp_idx").on(table.rfpId)],
+);

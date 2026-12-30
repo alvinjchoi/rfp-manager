@@ -1,4 +1,5 @@
 import { getDatabase, type DatabaseHandle } from "@/db";
+import type { RfpSize } from "@/db/schema";
 import { listFacts } from "@/lib/facts/repository";
 import type { FactRecord } from "@/lib/facts/types";
 import { createLlmClient, type LlmClient, type LlmConfig } from "@/lib/llm";
@@ -296,11 +297,23 @@ function buildAttachmentChecklistMarkdown(
 
 export async function generateProposalDraft(
   rfpId: string,
-  options?: { handle?: DatabaseHandle; client?: LlmClient },
+  options?: {
+    handle?: DatabaseHandle;
+    client?: LlmClient;
+    tier?: RfpSize;
+    maxPages?: number | null;
+    onProgress?: (completed: number, total: number, label: string) => void;
+  },
 ): Promise<{ sections: ProposalSectionRecord[]; usedLlm: boolean; warning: string | null }> {
   const handle = options?.handle ?? getDatabase();
   const rfp = getRfpById(rfpId, handle);
   if (!rfp) throw new Error("RFP not found");
+
+  const tier: RfpSize = options?.tier ?? rfp.rfpSize ?? "medium";
+  const maxPages = options?.maxPages !== undefined ? options.maxPages : rfp.maxPages;
+  const budgetNote = maxPages
+    ? `Page limit constraint: the entire proposal MUST fit within ${maxPages} pages (~${maxPages * 360} words total across all sections). Be disciplined and stay under budget.`
+    : "";
 
   const allFacts = listFacts({}, handle);
   let client: LlmClient | null = options?.client ?? null;
@@ -324,15 +337,190 @@ export async function generateProposalDraft(
       )
       .join("\n") || "(none extracted)";
 
-  // 1. Executive Summary & Transmittal Letter
+  const coreSections: Array<{
+    title: string;
+    instruction: string;
+    categories: FactRecord["category"][];
+    fallback: string;
+    maxTokens: number;
+  }> =
+    tier === "small"
+      ? [
+          {
+            title: "Section 1 · Approach, Scope & Deliverables",
+            instruction:
+              "Small RFP / RFQ mode (concise, direct, 300-500 words). Cover how we meet the requested deliverables, timeline, and key strengths with no bureaucratic boilerplate. Cite [CODE] tags and mark missing proof with [GAP: ...].",
+            categories: ["company_overview", "capability", "case_study", "security"],
+            maxTokens: 1600,
+            fallback: allFacts
+              .filter((f) =>
+                ["company_overview", "capability", "case_study"].includes(f.category),
+              )
+              .slice(0, 5)
+              .map(
+                (f) =>
+                  `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]`,
+              )
+              .join("\n") || "[GAP: Document concise scope and deliverables approach.]",
+          },
+          {
+            title: "Section 2 · Timeline, Pricing & Key Assumptions",
+            instruction:
+              "Small RFP / RFQ mode (200-350 words). Present straightforward delivery milestones, pricing basis from provided facts only (never invent rates — use [GAP: ...]), and submission assumptions.",
+            categories: ["pricing", "boilerplate", "company_overview"],
+            maxTokens: 1200,
+            fallback:
+              "[GAP: Add fixed-price or T&M quote, timeline weeks, and validity period.]",
+          },
+        ]
+      : tier === "large"
+        ? [
+            {
+              title: "Volume I · Corporate Overview, Past Performance & Subcontracting",
+              instruction:
+                "Large regulated/federal RFP mode (900-1,400 words). Include subsections: ### 1.1 Company Profile & Legal Standing, ### 1.2 Comparable Past Performance & Case Studies (Markdown table), ### 1.3 Key Personnel & Organizational Governance (roles table; [GAP] for unnamed staff), ### 1.4 Subcontracting & Small Business / Teaming Plan (flag requirements >$900K with [GAP] where unconfirmed), ### 1.5 References & Compliance Posture.",
+              categories: ["company_overview", "case_study", "team_bio", "certification", "security"],
+              maxTokens: 4096,
+              fallback:
+                allFacts
+                  .filter((f) =>
+                    ["company_overview", "case_study", "team_bio", "certification"].includes(
+                      f.category,
+                    ),
+                  )
+                  .slice(0, 8)
+                  .map(
+                    (f) =>
+                      `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+                  )
+                  .join("\n") || "[GAP: Add corporate overview, past performance, and subcontracting plan.]",
+            },
+            {
+              title: "Volume II · Technical Approach & Solution Architecture",
+              instruction:
+                "Large regulated/federal RFP mode (1,200-1,800 words). Include subsections: ### 2.1 System Overview & Design Principles, ### 2.2 Application, Data & Cloud Architecture (component table), ### 2.3 Integrations, APIs & Data Migration/Conversion (error recovery & reconciliation), ### 2.4 Security, Privacy, Access Control & Audit Logging, ### 2.5 Reporting, Dashboards & Accessibility (WCAG/Section 508), ### 2.6 Hosting, Backup, Disaster Recovery & Business Continuity. Distinguish proven capabilities [CODE] from custom/planned work [GAP: ...].",
+              categories: ["capability", "security", "boilerplate", "certification"],
+              maxTokens: 4096,
+              fallback:
+                allFacts
+                  .filter((f) =>
+                    ["capability", "security", "boilerplate"].includes(f.category),
+                  )
+                  .slice(0, 8)
+                  .map(
+                    (f) =>
+                      `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+                  )
+                  .join("\n") || "[GAP: Document technical architecture, integrations, security, and DR/BC.]",
+            },
+            {
+              title: "Volume II · Implementation, DDI Phases, Risk Register & O&M",
+              instruction:
+                "Large regulated/federal RFP mode (1,000-1,500 words). Structure across 4 gated phases: ### 3.1 Planning & Analysis, ### 3.2 Design, Development & Implementation (DDI), ### 3.3 Testing, UAT, Pilot & Training, ### 3.4 Post-Implementation Support & O&M. Include Deliverables & Milestones Table and Risk Register Table (Risk | Impact | Mitigation). Flag unconfirmed dates/SLAs with [GAP: ...].",
+              categories: ["capability", "pricing", "boilerplate", "team_bio"],
+              maxTokens: 4096,
+              fallback:
+                "### 3.1 Four-Phase DDI Methodology\n\nPlanning & Analysis → DDI → Testing/UAT/Training → Post-Implementation Support & O&M. [GAP: Confirm staffing, schedule, SLAs, and agency dependencies.]",
+            },
+            {
+              title: "Volume III · Commercial / Cost Volume (Separate Pricing Basis)",
+              instruction:
+                "Separate Cost Volume (400-700 words) per Uniform Contract Format best practices. Explain labor categories, milestone/T&M structure, included vs excluded costs, and renewal-year escalation assumptions. NEVER invent dollar rates or totals — insert [GAP: ...] wherever rates, hours, or agency templates must be entered.",
+              categories: ["pricing", "company_overview", "boilerplate"],
+              maxTokens: 2200,
+              fallback:
+                "[GAP: Complete separate sealed Cost Volume using agency pricing workbook.]",
+            },
+          ]
+        : [
+            {
+              title: "Section 1 · Corporate Overview & Qualifications",
+              instruction:
+                "Medium RFP mode (650-1,000 words). Include ### 1.1 Company Profile & Qualifications, ### 1.2 Relevant Past Performance & Case Studies (comparison table), ### 1.3 Proposed Team & Key Personnel ([GAP] for unnamed staff), ### 1.4 Client References & Compliance Posture.",
+              categories: ["company_overview", "case_study", "team_bio", "certification", "security"],
+              maxTokens: 3200,
+              fallback:
+                allFacts
+                  .filter((f) =>
+                    ["company_overview", "case_study", "team_bio", "certification"].includes(
+                      f.category,
+                    ),
+                  )
+                  .slice(0, 8)
+                  .map(
+                    (f) =>
+                      `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+                  )
+                  .join("\n") || "[GAP: Add verified company overview, case studies, and key personnel facts.]",
+            },
+            {
+              title: "Section 2 · Technical Approach & Solution Architecture",
+              instruction:
+                "Medium RFP mode (800-1,200 words). Include ### 2.1 System Overview, ### 2.2 Architecture & Integrations, ### 2.3 Security, Privacy & Access Control, ### 2.4 Reporting & Accessibility, ### 2.5 Backup & Support Readiness.",
+              categories: ["capability", "security", "boilerplate", "certification"],
+              maxTokens: 3600,
+              fallback:
+                allFacts
+                  .filter((f) =>
+                    ["capability", "security", "boilerplate"].includes(f.category),
+                  )
+                  .slice(0, 8)
+                  .map(
+                    (f) =>
+                      `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+                  )
+                  .join("\n") || "[GAP: Document technical architecture, integrations, and security posture.]",
+            },
+            {
+              title: "Section 3 · Implementation Plan & Operations",
+              instruction:
+                "Medium RFP mode (650-1,000 words). Structure across Planning, Build/Integration, Testing/UAT/Training, and Support/O&M with a Milestones Table and Risk Register Table.",
+              categories: ["capability", "pricing", "boilerplate", "team_bio"],
+              maxTokens: 3000,
+              fallback:
+                "Delivery follows four phases: Planning, Build/Integration, Testing/UAT/Training, and Support/O&M. [GAP: Confirm sprint schedule, SLAs, and dependencies.]",
+            },
+            {
+              title: "Section 4 · Commercial Approach & Pricing Assumptions",
+              instruction:
+                "Medium RFP mode (300-500 words). Explain pricing model, assumptions, and exclusions without inventing rates — insert [GAP: ...] wherever pricing numbers are missing.",
+              categories: ["pricing", "company_overview", "boilerplate"],
+              maxTokens: 1800,
+              fallback:
+                "[GAP: Insert approved labor rates, estimated hours, or fixed-fee milestone pricing.]",
+            },
+          ];
+
+  const includeReqSections = tier !== "small";
+  const includeChecklist = tier !== "small";
+  const totalSteps =
+    1 +
+    coreSections.length +
+    (includeReqSections ? rfp.requirements.length : 0) +
+    (includeChecklist ? 1 : 0);
+  let completedSteps = 0;
+  const report = (label: string) => {
+    options?.onProgress?.(completedSteps, totalSteps, label);
+  };
+
+  // 1. Executive Summary
+  const execTitle =
+    tier === "large"
+      ? "Volume I · Executive Summary & Transmittal Letter"
+      : "Executive Summary";
+  report(execTitle);
   let execBody = buildFallbackExecSummary(rfp, allFacts);
   if (client && allFacts.length > 0) {
     try {
+      const execGuide =
+        tier === "small"
+          ? "Small RFP mode: write a crisp Executive Summary (200-350 words) with key fit highlights and a tiny compliance summary table."
+          : "Write a full, evaluator-ready Executive Summary & Transmittal Letter (500-800 words) with ### Transmittal Letter, ### Understanding of Agency Needs, ### Proposed Solution & Key Value Drivers, ### Compliance & Risk Summary (include a Markdown summary table).";
       execBody = await generateWithLlm(
         client,
-        "Write a full, evaluator-ready Executive Summary & Transmittal Letter (500-800 words) with subsections: ### Transmittal Letter, ### Understanding of Agency Needs, ### Proposed Solution & Key Value Drivers, ### Compliance & Risk Summary (include a concise Markdown summary table).",
+        [budgetNote, execGuide].filter(Boolean).join("\n"),
         `RFP: ${rfp.title}\nIssuer: ${rfp.issuer ?? "Unknown"}\nRegion: ${rfp.region ?? "Unknown"}\nDue date: ${rfp.dueDate ?? "Unknown"}\nQ&A deadline: ${rfp.qaDeadline ?? "Unknown"}\nSummary: ${rfp.summary ?? "None"}\nRequirements:\n${reqSummaryList}\n\nMaster Profile Facts:\n${formatFactBlock(allFacts.slice(0, 35))}`,
-        2800,
+        tier === "small" ? 1400 : 2800,
       );
       usedLlm = true;
     } catch (error) {
@@ -349,136 +537,26 @@ export async function generateProposalDraft(
         rfpId,
         requirementId: null,
         kind: "executive_summary",
-        title: "Executive Summary",
+        title: execTitle,
         bodyMarkdown: execBody.trim(),
         sortOrder: 0,
       },
       handle,
     ),
   );
-
-  // 2. Formal multi-volume narrative sections (matching winning government RFP structures)
-  const coreSections: Array<{
-    title: string;
-    instruction: string;
-    categories: FactRecord["category"][];
-    fallback: string;
-    maxTokens: number;
-  }> = [
-    {
-      title: "Section 1 · Corporate Overview & Qualifications",
-      instruction:
-        "Write a comprehensive Corporate Overview volume (700-1,100 words) modeled on winning US government proposals with ### subsections: ### 1.1 Company Profile & Legal Standing, ### 1.2 Relevant Past Performance & Case Studies (include a Markdown comparison table mapping each verified project to this RFP's needs), ### 1.3 Proposed Team & Key Personnel (roles table; mark unnamed staff with [GAP]), ### 1.4 Client References & Compliance Posture (explicit [GAP] for missing references/insurance/audits).",
-      categories: ["company_overview", "case_study", "team_bio", "certification", "security"],
-      maxTokens: 3600,
-      fallback:
-        allFacts.some((f) =>
-          ["company_overview", "case_study", "team_bio"].includes(f.category),
-        )
-          ? [
-              "### 1.1 Company Profile & Qualifications",
-              "",
-              ...allFacts
-                .filter((f) =>
-                  ["company_overview", "case_study", "team_bio", "certification"].includes(
-                    f.category,
-                  ),
-                )
-                .slice(0, 8)
-                .map(
-                  (f) =>
-                    `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
-                ),
-              "",
-              "### 1.2 Key Personnel & References",
-              "",
-              "[GAP: Confirm named delivery team members, resumes, comparable public-sector references with contact info, and current insurance COI.]",
-            ].join("\n")
-          : "[GAP: Add verified company overview, case studies, and key personnel facts in Master Profile.]",
-    },
-    {
-      title: "Section 2 · Technical Approach & Solution Architecture",
-      instruction:
-        "Write a detailed Technical Approach volume (1,000-1,500 words) modeled on winning government software proposals with ### subsections: ### 2.1 System Overview & Design Principles, ### 2.2 Application, Data & Cloud Architecture (component table), ### 2.3 Integrations, APIs & Data Migration/Conversion (include error recovery & reconciliation), ### 2.4 Security, Privacy, Access Control & Audit Logging, ### 2.5 Reporting, Dashboards & Accessibility (WCAG/UX), ### 2.6 Hosting, Backup, Disaster Recovery & Business Continuity. Clearly distinguish proven capabilities [CODE] from custom/planned work [GAP: ...].",
-      categories: ["capability", "security", "boilerplate", "certification"],
-      maxTokens: 4096,
-      fallback:
-        allFacts.some((f) =>
-          ["capability", "security", "boilerplate"].includes(f.category),
-        )
-          ? [
-              "### 2.1 System Overview & Proven Capabilities",
-              "",
-              ...allFacts
-                .filter((f) =>
-                  ["capability", "security", "boilerplate"].includes(f.category),
-                )
-                .slice(0, 8)
-                .map(
-                  (f) =>
-                    `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
-                ),
-              "",
-              "### 2.2 Architecture, Security & DR Details Required",
-              "",
-              "[GAP: Attach architecture diagram, data-flow security controls, RTO/RPO backup targets, and WCAG accessibility conformance plan.]",
-            ].join("\n")
-          : "[GAP: Document technical architecture, integrations, security controls, and DR/BC plan.]",
-    },
-    {
-      title: "Section 3 · Implementation Plan & Operations",
-      instruction:
-        "Write a thorough Implementation & Project Management volume (900-1,300 words) structured in the 4 classic government phases: ### 3.1 Phase 1 — Project Planning & Analysis, ### 3.2 Phase 2 — Design, Development & Implementation (DDI), ### 3.3 Phase 3 — Testing, UAT, Pilot & Training, ### 3.4 Phase 4 — Post-Implementation Support & O&M. Include a Markdown ### Key Deliverables & Milestones Table (Phase | Deliverables | Acceptance Gate | Dependencies) and a ### Risk Register Table (Risk | Impact | Mitigation). Flag unconfirmed dates/SLAs with [GAP: ...].",
-      categories: ["capability", "pricing", "boilerplate", "team_bio"],
-      maxTokens: 3800,
-      fallback: [
-        "### 3.1 Delivery Methodology",
-        "",
-        "Delivery follows four gated phases aligned with public-sector DDI standards: (1) Planning & Analysis, (2) Design, Development & Implementation (DDI), (3) Testing, UAT, Pilot & Training, and (4) Post-Implementation Support & Operations & Maintenance (O&M).",
-        "",
-        "| Phase | Core Activities & Deliverables | Acceptance Gate |",
-        "| --- | --- | --- |",
-        "| 1. Planning & Analysis | Kickoff, discovery, finalized RTM baseline, project management plan | Signed baseline & schedule |",
-        "| 2. DDI | Configuration, custom modules, integrations, data migration rehearsal | Feature-complete staging build |",
-        "| 3. Testing, UAT & Training | Automated/manual QA, security review, UAT scripts, user training | Signed UAT & go-live readiness |",
-        "| 4. Support & O&M | Hypercare, monitoring, defect remediation, runbooks, handover | Formal project acceptance |",
-        "",
-        "[GAP: Confirm specific sprint/calendar schedule, staffing allocation, SLA response times, and agency dependencies.]",
-      ].join("\n"),
-    },
-    {
-      title: "Section 4 · Commercial Approach & Pricing Assumptions",
-      instruction:
-        "Write a clear Commercial Approach section (350-600 words) explaining pricing model, payment milestones/T&M structure, included vs excluded items, and key cost assumptions strictly grounded in any pricing facts provided. NEVER invent dollar rates or totals — insert [GAP: ...] wherever rates, hours, or template numbers must be completed by the bidder.",
-      categories: ["pricing", "company_overview", "boilerplate"],
-      maxTokens: 2000,
-      fallback: [
-        "### 4.1 Pricing Structure & Assumptions",
-        "",
-        allFacts.some((f) => f.category === "pricing")
-          ? allFacts
-              .filter((f) => f.category === "pricing")
-              .map(
-                (f) =>
-                  `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim()} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified pricing baseline]"}`,
-              )
-              .join("\n")
-          : "[GAP: Insert approved labor rates, estimated hours, or fixed-fee milestone pricing in the agency's required Cost Proposal format.]",
-        "",
-        "[GAP: Confirm separate sealed Cost Proposal requirement, payment schedule, third-party hosting/licensing exclusions, and quote validity period.]",
-      ].join("\n"),
-    },
-  ];
+  completedSteps += 1;
+  report(execTitle);
 
   for (let sIdx = 0; sIdx < coreSections.length; sIdx += 1) {
     const spec = coreSections[sIdx]!;
+    report(spec.title);
     const relevantFacts = allFacts.filter((f) => spec.categories.includes(f.category));
     let body = spec.fallback;
     if (client && relevantFacts.length > 0) {
       try {
         body = await generateWithLlm(
           client,
-          spec.instruction,
+          [budgetNote, spec.instruction].filter(Boolean).join("\n"),
           `RFP: ${rfp.title}\nIssuer: ${rfp.issuer ?? "Unknown"}\nRegion: ${rfp.region ?? "Unknown"}\nDue date: ${rfp.dueDate ?? "Unknown"}\nSummary: ${rfp.summary ?? "None"}\nSource excerpt:\n${(rfp.rawText ?? "").slice(0, 6000) || "(none)"}\n\nRequirements:\n${reqSummaryList}\n\nFacts:\n${formatFactBlock(relevantFacts.slice(0, 30))}`,
           spec.maxTokens,
         );
@@ -503,71 +581,93 @@ export async function generateProposalDraft(
         handle,
       ),
     );
+    completedSteps += 1;
+    report(spec.title);
   }
 
-  // 3. Detailed per-requirement RTM responses in bounded parallel batches (concurrency 3)
-  const factByCode = new Map(
-    allFacts.map((fact) => [fact.code.toUpperCase(), fact]),
-  );
+  // 3. Detailed per-requirement RTM responses in bounded parallel batches (Medium & Large)
+  if (includeReqSections) {
+    const factByCode = new Map(
+      allFacts.map((fact) => [fact.code.toUpperCase(), fact]),
+    );
 
-  const reqResults = new Array<ProposalSectionRecord>(rfp.requirements.length);
-  const BATCH_SIZE = 3;
-  for (let start = 0; start < rfp.requirements.length; start += BATCH_SIZE) {
-    const slice = rfp.requirements.slice(start, start + BATCH_SIZE);
-    await Promise.all(
-      slice.map(async (req, offset) => {
-        const i = start + offset;
-        const relevantFacts = req.matchedFactCodes
-          .map((code) => factByCode.get(code.toUpperCase()))
-          .filter((fact): fact is FactRecord => Boolean(fact));
+    const reqResults = new Array<ProposalSectionRecord>(rfp.requirements.length);
+    const BATCH_SIZE = 3;
+    for (let start = 0; start < rfp.requirements.length; start += BATCH_SIZE) {
+      const slice = rfp.requirements.slice(start, start + BATCH_SIZE);
+      report(`Requirements ${start + 1}–${Math.min(start + BATCH_SIZE, rfp.requirements.length)} of ${rfp.requirements.length}`);
+      await Promise.all(
+        slice.map(async (req, offset) => {
+          const i = start + offset;
+          const relevantFacts = req.matchedFactCodes
+            .map((code) => factByCode.get(code.toUpperCase()))
+            .filter((fact): fact is FactRecord => Boolean(fact));
 
-        let body = buildFallbackRequirementAnswer(req, allFacts);
-        if (client && relevantFacts.length > 0) {
-          try {
-            body = await generateWithLlm(
-              client,
-              `Write a thorough, evaluator-ready response for this single RFP requirement (200-400 words). Start with a short Markdown compliance table (Compliance Status: ${complianceLabel(req.matchStatus)} | Delivery Method: ${inferDeliveryMethod(req)} | Cited Evidence). Then add ### How We Meet This Requirement (specific technical/operational implementation, configuration vs custom work) and ### Verification & Acceptance Test (how the agency verifies compliance). Cite exact [CODE] tags and mark any missing proof or effort estimate with [GAP: ...].`,
-              `RFP: ${rfp.title}\nRequirement ${req.refCode} (mandatory=${req.mandatory}, status=${req.matchStatus}): ${req.text}\nMatch rationale: ${req.matchNote ?? "None"}\n\nMatched facts:\n${formatFactBlock(relevantFacts)}`,
-              1600,
-            );
-            usedLlm = true;
-          } catch (error) {
-            if (!warning && error instanceof Error) {
-              warning = `Some sections used grounded templates (${error.message})`;
+          let body = buildFallbackRequirementAnswer(req, allFacts);
+          if (client && relevantFacts.length > 0) {
+            try {
+              const reqWords = tier === "large" ? "250-450 words" : "150-300 words";
+              body = await generateWithLlm(
+                client,
+                [
+                  budgetNote,
+                  `Write a thorough, evaluator-ready response for this single RFP requirement (${reqWords}). Start with a short Markdown compliance table (Compliance Status: ${complianceLabel(req.matchStatus)} | Delivery Method: ${inferDeliveryMethod(req)} | Cited Evidence). Then add ### How We Meet This Requirement and ### Verification & Acceptance Test. Cite exact [CODE] tags and mark any missing proof with [GAP: ...].`,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+                `RFP: ${rfp.title}\nRequirement ${req.refCode} (mandatory=${req.mandatory}, status=${req.matchStatus}): ${req.text}\nMatch rationale: ${req.matchNote ?? "None"}\n\nMatched facts:\n${formatFactBlock(relevantFacts)}`,
+                tier === "large" ? 1800 : 1200,
+              );
+              usedLlm = true;
+            } catch (error) {
+              if (!warning && error instanceof Error) {
+                warning = `Some sections used grounded templates (${error.message})`;
+              }
             }
           }
-        }
 
-        reqResults[i] = createOrReplaceSection(
-          {
-            rfpId,
-            requirementId: req.id,
-            kind: "requirement_answer",
-            title: `${req.refCode}: ${req.text.slice(0, 80)}`,
-            bodyMarkdown: body.trim(),
-            sortOrder: coreSections.length + 1 + i,
-          },
-          handle,
-        );
-      }),
-    );
+          reqResults[i] = createOrReplaceSection(
+            {
+              rfpId,
+              requirementId: req.id,
+              kind: "requirement_answer",
+              title: `${req.refCode}: ${req.text.slice(0, 80)}`,
+              bodyMarkdown: body.trim(),
+              sortOrder: coreSections.length + 1 + i,
+            },
+            handle,
+          );
+          completedSteps += 1;
+          report(`${req.refCode}`);
+        }),
+      );
+    }
+    saved.push(...reqResults);
   }
-  saved.push(...reqResults);
 
-  // 4. Attachment B · Submission Readiness & Evidence Checklist (prevents nonresponsive disqualifications)
-  saved.push(
-    createOrReplaceSection(
-      {
-        rfpId,
-        requirementId: null,
-        kind: "section",
-        title: "Attachment B · Submission Readiness & Attachments Checklist",
-        bodyMarkdown: buildAttachmentChecklistMarkdown(rfp, allFacts),
-        sortOrder: coreSections.length + 1 + rfp.requirements.length,
-      },
-      handle,
-    ),
-  );
+  // 4. Attachment B · Submission Readiness Checklist (Medium & Large)
+  if (includeChecklist) {
+    const checklistTitle =
+      tier === "large"
+        ? "Attachment B · Section L/M Compliance & Evidence Checklist"
+        : "Attachment B · Submission Readiness & Attachments Checklist";
+    saved.push(
+      createOrReplaceSection(
+        {
+          rfpId,
+          requirementId: null,
+          kind: "section",
+          title: checklistTitle,
+          bodyMarkdown: buildAttachmentChecklistMarkdown(rfp, allFacts),
+          sortOrder:
+            coreSections.length + 1 + (includeReqSections ? rfp.requirements.length : 0),
+        },
+        handle,
+      ),
+    );
+    completedSteps += 1;
+    report(checklistTitle);
+  }
 
   return { sections: saved, usedLlm, warning };
 }

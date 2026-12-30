@@ -17,6 +17,8 @@ const rfp: RfpDetail = {
   stage: "drafting",
   decision: "pending",
   priority: "high",
+  rfpSize: "medium",
+  maxPages: null,
   dueDate: "2027-01-15",
   qaDeadline: null,
   sourceUrl: "https://example.org/rfp",

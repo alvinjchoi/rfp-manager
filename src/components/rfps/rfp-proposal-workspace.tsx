@@ -25,9 +25,12 @@ import {
 } from "lucide-react";
 import {
   MATCH_STATUSES,
+  RFP_SIZES,
   type MatchStatus,
+  type RfpSize,
   type RfpStage,
 } from "@/db/schema";
+import type { DraftJobRecord } from "@/lib/drafting/jobs";
 import { StagePillSelect } from "./stage-pill-select";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { ProposalTheme, ExportReadiness } from "@/lib/export/proposal";
@@ -337,6 +340,11 @@ export function RfpProposalWorkspace({
   const [theme, setTheme] = useState<ProposalTheme>("executive");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
+  const [maxPagesDraft, setMaxPagesDraft] = useState(
+    initialRfp.maxPages ? String(initialRfp.maxPages) : "",
+  );
+  const [draftJob, setDraftJob] = useState<DraftJobRecord | null>(null);
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [detailsSectionId, setDetailsSectionId] = useState<string | null>(null);
   const [regenSectionId, setRegenSectionId] = useState<string | null>(null);
@@ -406,6 +414,28 @@ export function RfpProposalWorkspace({
     }
   }
 
+  async function handleSizeChange(nextSize: RfpSize) {
+    setRfp((prev) => ({ ...prev, rfpSize: nextSize }));
+    await fetch(`/api/rfps/${rfp.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ rfpSize: nextSize }),
+    });
+  }
+
+  async function handleMaxPagesBlur() {
+    const trimmed = maxPagesDraft.trim();
+    const num = trimmed ? Number(trimmed) : null;
+    if (trimmed && (!Number.isInteger(num) || (num ?? 0) < 1)) return;
+    if (num === rfp.maxPages) return;
+    setRfp((prev) => ({ ...prev, maxPages: num }));
+    await fetch(`/api/rfps/${rfp.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ maxPages: num }),
+    });
+  }
+
   async function handleGenerateDraft() {
     setMenuOpen(false);
     setGenerating(true);
@@ -413,31 +443,58 @@ export function RfpProposalWorkspace({
     setTab("proposal");
     setProposalView("preview");
     try {
-      const res = await fetch(`/api/rfps/${rfp.id}/draft`, { method: "POST" });
-      const data = (await res.json()) as {
-        sections?: ProposalSectionRecord[];
-        readiness?: ExportReadiness;
-        usedLlm?: boolean;
-        warning?: string | null;
-        error?: string;
-      };
-      if (!res.ok || !data.sections || !data.readiness) {
-        throw new Error(data.error ?? "Draft generation failed");
-      }
-      setSections(data.sections);
-      setReadiness(data.readiness);
-      setActiveSectionId(data.sections[0]?.id ?? null);
-      setDraftBodies(
-        Object.fromEntries(data.sections.map((s) => [s.id, s.bodyMarkdown])),
+      const res = await fetch(
+        `/api/rfps/${rfp.id}/draft?async=1&tier=${rfp.rfpSize}`,
+        { method: "POST" },
       );
+      const started = (await res.json()) as { job?: DraftJobRecord; error?: string };
+      if (!res.ok || !started.job) {
+        throw new Error(started.error ?? "Draft generation failed");
+      }
+      setDraftJob(started.job);
       setBanner({
-        tone: data.warning ? "warn" : "ok",
-        text: data.warning
-          ? data.warning
-          : data.usedLlm
-            ? `Drafted ${data.sections.length} fact-guarded section(s).`
-            : `Drafted ${data.sections.length} grounded template section(s).`,
+        tone: "ok",
+        text: `Drafting ${started.job.tier.toUpperCase()} proposal (0/${started.job.totalSteps})…`,
       });
+
+      while (true) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const pollRes = await fetch(`/api/rfps/${rfp.id}/draft`, { cache: "no-store" });
+        if (!pollRes.ok) continue;
+        const poll = (await pollRes.json()) as {
+          sections?: ProposalSectionRecord[];
+          readiness?: ExportReadiness;
+          job?: DraftJobRecord | null;
+        };
+        if (poll.job) {
+          setDraftJob(poll.job);
+          if (poll.job.status === "running") {
+            setBanner({
+              tone: "ok",
+              text: `Drafting ${poll.job.tier.toUpperCase()} proposal (${poll.job.completedSteps}/${poll.job.totalSteps})${poll.job.currentLabel ? ` — ${poll.job.currentLabel}` : ""}…`,
+            });
+            continue;
+          }
+          if (poll.job.status === "failed") {
+            throw new Error(poll.job.error ?? "Draft generation failed");
+          }
+          if (poll.sections && poll.readiness) {
+            setSections(poll.sections);
+            setReadiness(poll.readiness);
+            setActiveSectionId(poll.sections[0]?.id ?? null);
+            setDraftBodies(
+              Object.fromEntries(poll.sections.map((s) => [s.id, s.bodyMarkdown])),
+            );
+            setBanner({
+              tone: poll.job.warning ? "warn" : "ok",
+              text: poll.job.warning
+                ? poll.job.warning
+                : `Drafted ${poll.sections.length} ${poll.job.tier.toUpperCase()} RFP section(s).`,
+            });
+          }
+          break;
+        }
+      }
     } catch (error) {
       setBanner({
         tone: "error",
@@ -445,6 +502,7 @@ export function RfpProposalWorkspace({
       });
     } finally {
       setGenerating(false);
+      setDraftJob(null);
     }
   }
 
@@ -743,14 +801,20 @@ export function RfpProposalWorkspace({
     }
   }
 
-  async function handleDownloadPdf() {
+  async function handleDownloadPdf(
+    volume: "all" | "technical" | "cost" | "attachments" = "all",
+  ) {
     if (downloadingPdf) return;
+    setPdfMenuOpen(false);
     setDownloadingPdf(true);
     setBanner({
       tone: "ok",
-      text: "Rendering your PDF package on the server (including auto-merged attachments). It'll download in a moment.",
+      text:
+        volume === "attachments"
+          ? "Bundling checked attachment PDFs…"
+          : `Rendering ${volume === "all" ? "full PDF package" : `${volume} volume`} on the server. It'll download in a moment.`,
     });
-    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1&includeAttachments=1`;
+    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1&volume=${volume}${volume === "all" ? "&includeAttachments=1" : ""}`;
     try {
       const res = await fetch(url);
       if (!res.ok) {
@@ -1594,26 +1658,91 @@ export function RfpProposalWorkspace({
                         ) : null}
                       </div>
 
+                      <select
+                        aria-label="RFP size tier"
+                        value={rfp.rfpSize}
+                        onChange={(e) => void handleSizeChange(e.target.value as RfpSize)}
+                        className="h-7 rounded-md border border-[var(--line)] bg-[var(--bg-card)] px-2 text-xs font-medium text-[var(--ink)] outline-none hover:border-[var(--line-strong)]"
+                      >
+                        {RFP_SIZES.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz === "small"
+                              ? "Small (2–5p)"
+                              : sz === "medium"
+                                ? "Medium (10–25p)"
+                                : "Large (50–100+p)"}
+                          </option>
+                        ))}
+                      </select>
+
+                      <label className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
+                        <span>Max pp</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={2000}
+                          value={maxPagesDraft}
+                          onChange={(e) => setMaxPagesDraft(e.target.value)}
+                          onBlur={() => void handleMaxPagesBlur()}
+                          placeholder="—"
+                          className="h-7 w-14 rounded-md border border-[var(--line)] bg-[var(--bg-card)] px-1.5 text-center text-xs tabular-nums text-[var(--ink)] outline-none focus:border-[var(--line-strong)]"
+                        />
+                      </label>
+
                       <span className="text-xs text-[var(--muted)]">
-                        {readiness.ready
-                          ? "Ready"
-                          : `${readiness.totalGaps} gap${readiness.totalGaps === 1 ? "" : "s"}`}
+                        {draftJob
+                          ? `${draftJob.completedSteps}/${draftJob.totalSteps}`
+                          : readiness.ready
+                            ? "Ready"
+                            : `${readiness.totalGaps} gap${readiness.totalGaps === 1 ? "" : "s"}`}
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={downloadingPdf}
-                      onClick={() => void handleDownloadPdf()}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)] disabled:opacity-60"
-                    >
-                      {downloadingPdf ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      {downloadingPdf ? "Rendering…" : "PDF"}
-                    </button>
+                    <div className="relative inline-flex items-center">
+                      <button
+                        type="button"
+                        disabled={downloadingPdf}
+                        onClick={() => void handleDownloadPdf("all")}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-l-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)] disabled:opacity-60"
+                      >
+                        {downloadingPdf ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        {downloadingPdf ? "Rendering…" : "PDF"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingPdf}
+                        aria-label="Choose PDF volume"
+                        onClick={() => setPdfMenuOpen((prev) => !prev)}
+                        className="inline-flex h-8 items-center rounded-r-[7px] border border-l-0 border-[var(--line-strong)] bg-[var(--bg-card)] px-1.5 text-[var(--muted)] shadow-xs transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] disabled:opacity-60"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      {pdfMenuOpen ? (
+                        <div className="absolute top-9 right-0 z-30 w-56 rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-1 shadow-lg">
+                          {(
+                            [
+                              ["all", "Full package (+ attachments)"],
+                              ["technical", "Vol I–II · Technical (no cost)"],
+                              ["cost", "Vol III · Cost volume only"],
+                              ["attachments", "Attachments PDF bundle"],
+                            ] as const
+                          ).map(([vol, label]) => (
+                            <button
+                              key={vol}
+                              type="button"
+                              onClick={() => void handleDownloadPdf(vol)}
+                              className="flex w-full rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
 
                   {/* Direct-on-paper formal government RFP document editor */}
