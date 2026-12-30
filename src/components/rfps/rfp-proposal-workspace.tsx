@@ -1022,9 +1022,9 @@ export function RfpProposalWorkspace({
   const activeSection = sections.find((s) => s.id === activeSectionId) ?? sections[0] ?? null;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg-surface)]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-surface)]">
       {/* Dossier single-row top header bar */}
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--bg-card)]/95 px-5 py-3 backdrop-blur">
+      <header className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--bg-card)]/95 px-5 py-3 backdrop-blur">
         <div className="min-w-0 flex-1">
           <nav
             aria-label="Breadcrumb"
@@ -1223,12 +1223,12 @@ export function RfpProposalWorkspace({
         </div>
       </header>
 
-      {/* Main body: vertical Fit Rail + calm centered canvas */}
-      <div className="flex min-h-0 flex-1">
+      {/* Main body: vertical Fit Rail + calm centered canvas (independently scrollable panes) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left vertical Fit Rail (collapsed strip or expanded Dossier panel) */}
         <aside
           aria-label="Requirement fit rail"
-          className="hidden shrink-0 border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 sm:flex"
+          className="hidden h-full shrink-0 overflow-y-auto border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 sm:flex"
         >
           {!fitPanelOpen ? (
             <div className="flex w-[64px] shrink-0 flex-col items-center gap-3 py-5">
@@ -1442,7 +1442,7 @@ export function RfpProposalWorkspace({
         </aside>
 
         {/* Scrollable document canvas */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto">
           <div className="mx-auto w-full max-w-4xl flex-1 px-6 py-8 pb-44">
             {banner ? (
               <div
