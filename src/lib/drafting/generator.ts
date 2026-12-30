@@ -54,6 +54,15 @@ function inferDeliveryMethod(req: RequirementRecord): string {
   return "TBD / 3rd Party";
 }
 
+function truncateRequirementTitle(refCode: string, text: string, maxLen = 80): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return `${refCode}: ${clean}`;
+  const cut = clean.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(" ");
+  const stem = (lastSpace > 36 ? cut.slice(0, lastSpace) : cut).replace(/[,:;\-–]+$/, "");
+  return `${refCode}: ${stem}…`;
+}
+
 function buildFallbackExecSummary(
   rfp: RfpDetail,
   facts: FactRecord[],
@@ -166,6 +175,7 @@ function buildFallbackRequirementAnswer(
   }
 
   lines.push(
+    "",
     `### Verification & Acceptance Approach`,
     "",
     `[GAP: Define measurable demonstration or UAT test scenario proving ${req.refCode} compliance prior to go-live.]`,
@@ -426,7 +436,7 @@ export async function generateProposalDraft(
             {
               title: "Volume III · Commercial / Cost Volume (Separate Pricing Basis)",
               instruction:
-                "Separate Cost Volume (400-700 words) per Uniform Contract Format best practices. Explain labor categories, milestone/T&M structure, included vs excluded costs, and renewal-year escalation assumptions. NEVER invent dollar rates or totals — insert [GAP: ...] wherever rates, hours, or agency templates must be entered.",
+                "Separate Cost Volume (400-700 words) per Uniform Contract Format best practices. Focus strictly on pricing structure, labor categories, milestone/T&M model, one-time vs recurring costs, optional add-ons quoted separately, included vs excluded costs, and renewal-year escalation assumptions. Do NOT repeat Executive Summary, Corporate Overview, Technical Architecture, Implementation Schedule, or References. NEVER invent dollar rates or totals — insert [GAP: ...] wherever rates, hours, or agency templates must be entered.",
               categories: ["pricing", "company_overview", "boilerplate"],
               maxTokens: 2200,
               fallback:
@@ -475,16 +485,16 @@ export async function generateProposalDraft(
             {
               title: "Section 3 · Implementation Plan & Operations",
               instruction:
-                "Medium RFP mode (650-1,000 words). Structure across Planning, Build/Integration, Testing/UAT/Training, and Support/O&M with a Milestones Table and Risk Register Table.",
+                "Medium RFP mode (650-1,000 words). Focus strictly on implementation delivery across Planning, Build/Integration, Testing/UAT/Training, and Support/O&M with a Milestones Table and Risk Register Table. Do NOT repeat Executive Summary, Corporate Overview, Technical Architecture, or Pricing/Cost tables (those belong in Sections 1, 2, and 4).",
               categories: ["capability", "pricing", "boilerplate", "team_bio"],
-              maxTokens: 3000,
+              maxTokens: 3600,
               fallback:
                 "Delivery follows four phases: Planning, Build/Integration, Testing/UAT/Training, and Support/O&M. [GAP: Confirm sprint schedule, SLAs, and dependencies.]",
             },
             {
               title: "Section 4 · Commercial Approach & Pricing Assumptions",
               instruction:
-                "Medium RFP mode (300-500 words). Explain pricing model, assumptions, and exclusions without inventing rates — insert [GAP: ...] wherever pricing numbers are missing.",
+                "Medium RFP mode (300-500 words). Focus strictly on pricing model, one-time vs recurring cost separation table, optional add-on line items, payment milestones, assumptions, and exclusions. Do NOT repeat Executive Summary, Corporate Overview, Technical Architecture, Implementation Schedule, References, or Submission Checklist (those belong in earlier sections). Never invent rates — insert [GAP: ...] wherever pricing numbers are missing.",
               categories: ["pricing", "company_overview", "boilerplate"],
               maxTokens: 1800,
               fallback:
@@ -503,6 +513,12 @@ export async function generateProposalDraft(
   const report = (label: string) => {
     options?.onProgress?.(completedSteps, totalSteps, label);
   };
+
+  const rawText = rfp.rawText ?? "";
+  const sourceExcerpt =
+    rawText.length <= 24000
+      ? rawText || "(none)"
+      : `${rawText.slice(0, 14000)}\n\n[...middle omitted...]\n\n${rawText.slice(-10000)}`;
 
   // 1. Executive Summary
   const execTitle =
@@ -558,7 +574,7 @@ export async function generateProposalDraft(
         body = await generateWithLlm(
           client,
           [budgetNote, spec.instruction].filter(Boolean).join("\n"),
-          `RFP: ${rfp.title}\nIssuer: ${rfp.issuer ?? "Unknown"}\nRegion: ${rfp.region ?? "Unknown"}\nDue date: ${rfp.dueDate ?? "Unknown"}\nSummary: ${rfp.summary ?? "None"}\nSource excerpt:\n${(rfp.rawText ?? "").slice(0, 6000) || "(none)"}\n\nRequirements:\n${reqSummaryList}\n\nFacts:\n${formatFactBlock(relevantFacts.slice(0, 30))}`,
+          `RFP: ${rfp.title}\nIssuer: ${rfp.issuer ?? "Unknown"}\nRegion: ${rfp.region ?? "Unknown"}\nDue date: ${rfp.dueDate ?? "Unknown"}\nSummary: ${rfp.summary ?? "None"}\nSource excerpt:\n${sourceExcerpt}\n\nRequirements:\n${reqSummaryList}\n\nFacts:\n${formatFactBlock(relevantFacts.slice(0, 30))}`,
           spec.maxTokens,
         );
         usedLlm = true;
@@ -632,7 +648,7 @@ export async function generateProposalDraft(
               rfpId,
               requirementId: req.id,
               kind: "requirement_answer",
-              title: `${req.refCode}: ${req.text.slice(0, 80)}`,
+              title: truncateRequirementTitle(req.refCode, req.text),
               bodyMarkdown: body.trim(),
               sortOrder: coreSections.length + 1 + i,
             },

@@ -34,6 +34,11 @@ import type { DraftJobRecord } from "@/lib/drafting/jobs";
 import { StagePillSelect } from "./stage-pill-select";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { ProposalTheme, ExportReadiness } from "@/lib/export/proposal";
+import {
+  parseMarkdownBlocks,
+  stripDuplicateLeadingHeading,
+  tokenizeInlineMarkdown,
+} from "@/lib/export/markdown";
 import type { SubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
 import { RFP_STAGE_META, type RfpDetail } from "@/lib/rfps/types";
 
@@ -192,128 +197,169 @@ function ReqDot({ status }: { status: MatchStatus }) {
 }
 
 function renderInlineTokens(text: string): React.ReactNode[] {
-  const regex =
-    /(\[GAP(?::\s*[^\]]*)?\]|\[[A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*\]|\*\*[^*]+\*\*)/gi;
-  const parts = text.split(regex);
-  return parts.map((part, idx) => {
-    if (/^\[GAP(?::[^\]]*)?\]$/i.test(part)) {
-      return (
-        <span
-          key={idx}
-          className="text-[12.5px] font-medium text-amber-700 underline decoration-amber-300 decoration-dotted underline-offset-2"
-        >
-          {part}
-        </span>
-      );
+  return tokenizeInlineMarkdown(text).map((token, idx) => {
+    switch (token.type) {
+      case "gap":
+        return (
+          <span
+            key={idx}
+            className="text-[12.5px] font-medium text-amber-700 underline decoration-amber-300 decoration-dotted underline-offset-2"
+          >
+            {token.label}
+          </span>
+        );
+      case "cite":
+        return (
+          <sup
+            key={idx}
+            className="ml-0.5 font-mono text-[9.5px] font-medium text-stone-400"
+          >
+            [{token.codes}]
+          </sup>
+        );
+      case "bold":
+        return (
+          <strong key={idx} className="font-semibold text-stone-900">
+            {renderInlineTokens(token.value)}
+          </strong>
+        );
+      case "italic":
+        return (
+          <em key={idx} className="italic text-stone-800">
+            {renderInlineTokens(token.value)}
+          </em>
+        );
+      case "code":
+        return (
+          <code
+            key={idx}
+            className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[12px] text-stone-800"
+          >
+            {token.value}
+          </code>
+        );
+      case "br":
+        return <br key={idx} />;
+      default:
+        return <span key={idx}>{token.value}</span>;
     }
-    if (/^\[[A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*\]$/.test(part)) {
-      return (
-        <sup
-          key={idx}
-          className="ml-0.5 font-mono text-[9.5px] font-medium text-stone-400"
-        >
-          {part}
-        </sup>
-      );
-    }
-    if (/^\*\*[^*]+\*\*$/.test(part)) {
-      return (
-        <strong key={idx} className="font-semibold text-stone-900">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return <span key={idx}>{part}</span>;
   });
 }
 
-function renderProposalBodyNodes(markdown: string): React.ReactNode {
+function renderProposalBodyNodes(markdown: string, sectionTitle?: string): React.ReactNode {
   const cleaned = markdown.trim();
   if (!cleaned) return null;
 
-  const blocks = cleaned.split(/\n{2,}/);
+  const rawBlocks = parseMarkdownBlocks(cleaned);
+  const blocks = sectionTitle
+    ? stripDuplicateLeadingHeading(rawBlocks, sectionTitle)
+    : rawBlocks;
+
   return blocks.map((block, bIdx) => {
-    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-    if (lines.length === 0) return null;
-    if (lines.length === 1 && /^#{2,4}\s+/.test(lines[0]!)) {
-      const level = lines[0]!.match(/^#+/)![0].length;
-      const text = lines[0]!.replace(/^#{2,4}\s+/, "");
-      return (
-        <h4
-          key={bIdx}
-          className={`font-semibold text-stone-900 ${
-            level <= 3 ? "mt-5 mb-1.5 text-[13.5px]" : "mt-3.5 mb-1 text-[12.5px]"
-          }`}
-        >
-          {renderInlineTokens(text)}
-        </h4>
-      );
-    }
-    if (
-      lines.length >= 2 &&
-      lines.every((l) => l.startsWith("|") && l.endsWith("|")) &&
-      /^\|[\s:|-]+\|$/.test(lines[1]!)
-    ) {
-      const parseCells = (row: string) =>
-        row
-          .slice(1, -1)
-          .split("|")
-          .map((cell) => cell.trim());
-      const headers = parseCells(lines[0]!);
-      const bodyRows = lines.slice(2).map(parseCells);
-      return (
-        <div key={bIdx} className="my-3 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-[12.5px] leading-snug">
-            <thead>
-              <tr className="border-b border-stone-300 text-stone-500">
-                {headers.map((h, hIdx) => (
-                  <th key={hIdx} className="py-2 pr-4 font-semibold">
-                    {renderInlineTokens(h)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {bodyRows.map((row, rIdx) => (
-                <tr key={rIdx}>
-                  {row.map((cell, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className={`py-2 pr-4 align-top ${
-                        cIdx === 0
-                          ? "font-medium whitespace-nowrap text-stone-900"
-                          : "text-stone-700"
-                      }`}
-                    >
-                      {renderInlineTokens(cell)}
-                    </td>
+    switch (block.type) {
+      case "heading":
+        return (
+          <h4
+            key={bIdx}
+            className={`font-semibold text-stone-900 ${
+              block.level <= 3
+                ? "mt-5 mb-1.5 text-[13.5px]"
+                : block.level === 4
+                  ? "mt-3.5 mb-1 text-[12.5px]"
+                  : "mt-3 mb-1 text-[11.5px] uppercase tracking-wide text-stone-600"
+            }`}
+          >
+            {renderInlineTokens(block.text)}
+          </h4>
+        );
+      case "hr":
+        return <hr key={bIdx} className="my-3.5 border-stone-200" />;
+      case "code":
+        return (
+          <pre
+            key={bIdx}
+            className="my-3 overflow-x-auto rounded border border-stone-200 bg-stone-50 p-3 font-mono text-[11px] leading-snug text-stone-800"
+          >
+            <code>{block.content}</code>
+          </pre>
+        );
+      case "blockquote":
+        return (
+          <blockquote
+            key={bIdx}
+            className="my-2.5 border-l-2 border-stone-400 bg-stone-50 px-3 py-2 text-[12.5px] leading-relaxed text-stone-700"
+          >
+            {block.lines.map((line, lIdx) => (
+              <span key={lIdx}>
+                {lIdx > 0 ? <br /> : null}
+                {renderInlineTokens(line)}
+              </span>
+            ))}
+          </blockquote>
+        );
+      case "table":
+        return (
+          <div key={bIdx} className="my-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[12.5px] leading-snug">
+              <thead>
+                <tr className="border-b border-stone-300 text-stone-500">
+                  {block.headers.map((h, hIdx) => (
+                    <th key={hIdx} className="py-2 pr-4 font-semibold">
+                      {renderInlineTokens(h)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {block.rows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={cIdx}
+                        className={`py-2 pr-4 align-top ${
+                          cIdx === 0
+                            ? "font-medium whitespace-nowrap text-stone-900"
+                            : "text-stone-700"
+                        }`}
+                      >
+                        {renderInlineTokens(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case "ul":
+        return (
+          <ul
+            key={bIdx}
+            className="my-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-stone-800"
+          >
+            {block.items.map((item, lIdx) => (
+              <li key={lIdx}>{renderInlineTokens(item)}</li>
+            ))}
+          </ul>
+        );
+      case "ol":
+        return (
+          <ol
+            key={bIdx}
+            className="my-2 list-decimal space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-stone-800"
+          >
+            {block.items.map((item, lIdx) => (
+              <li key={lIdx}>{renderInlineTokens(item)}</li>
+            ))}
+          </ol>
+        );
+      case "p":
+        return (
+          <p key={bIdx} className="my-2 text-[13.5px] leading-[1.65] text-stone-800">
+            {renderInlineTokens(block.text)}
+          </p>
+        );
     }
-    if (lines.every((l) => /^[-*]\s+/.test(l))) {
-      return (
-        <ul key={bIdx} className="my-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-stone-800">
-          {lines.map((line, lIdx) => (
-            <li key={lIdx}>{renderInlineTokens(line.slice(2))}</li>
-          ))}
-        </ul>
-      );
-    }
-    return (
-      <p key={bIdx} className="my-2 text-[13.5px] leading-[1.65] text-stone-800">
-        {lines.map((line, lIdx) => (
-          <span key={lIdx}>
-            {lIdx > 0 ? <br /> : null}
-            {renderInlineTokens(line)}
-          </span>
-        ))}
-      </p>
-    );
   });
 }
 
@@ -2095,7 +2141,7 @@ export function RfpProposalWorkspace({
                                     </div>
                                   </div>
                                 ) : (
-                                  renderProposalBodyNodes(section.bodyMarkdown)
+                                  renderProposalBodyNodes(section.bodyMarkdown, section.title)
                                 )}
                               </div>
                             </section>

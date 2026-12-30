@@ -116,7 +116,69 @@ describe("proposal exporters", () => {
       },
     ];
     const tableHtml = buildPrintableProposalHtml(rfp, withTable);
-    expect(tableHtml).toContain("<table><thead><tr><th>Module</th><th>Scope</th></tr></thead>");
+    expect(tableHtml).toContain(
+      '<table class="keep-together"><thead><tr><th>Module</th><th>Scope</th></tr></thead>',
+    );
     expect(tableHtml).toContain("<td>A</td><td>Accounts</td>");
+  });
+
+  it("renders extended Markdown, strips duplicate headings, orders Attachment A before B, and ignores req codes as unknown citations", () => {
+    const complex: ProposalSectionRecord[] = [
+      {
+        ...sections[0]!,
+        title: "Executive Summary",
+        unknownCodes: ["REQ-1", "FAKE-99"],
+        bodyMarkdown: [
+          "### Executive Summary & Transmittal Letter",
+          "Compliant.** Referenced [REQ-1] .",
+          "#### Key Drivers",
+          "##### Sub Detail",
+          "---",
+          "* *Contact:* team lead",
+          "1. First step",
+          "2. Second step",
+          "> Callout note with `inline_code`",
+          "```",
+          "+---+",
+          "| A |",
+          "+---+",
+          "```",
+          "Detailed Response\n### Verification & Acceptance Approach\nCheck [GAP: UAT]",
+        ].join("\n"),
+      },
+      {
+        ...sections[0]!,
+        id: "sec-b",
+        title: "Attachment B · Submission Readiness Checklist",
+        bodyMarkdown: "Checklist body",
+        sortOrder: 1,
+        gapCount: 0,
+      },
+    ];
+
+    const readiness = getExportReadiness(complex, rfp);
+    expect(readiness.unknownCitations).toEqual(["FAKE-99"]);
+
+    const html = buildPrintableProposalHtml(rfp, complex);
+    expect(html).not.toContain("### Executive Summary &amp; Transmittal Letter");
+    expect(html).not.toContain("Compliant.**");
+    expect(html).toContain("Compliant.");
+    expect(html).toContain("<h4>Key Drivers</h4>");
+    expect(html).toContain("<h5>Sub Detail</h5>");
+    expect(html).toContain('<hr class="section-rule" />');
+    expect(html).toContain("<ul><li><em>Contact:</em> team lead</li></ul>");
+    expect(html).toContain("<ol><li>First step</li><li>Second step</li></ol>");
+    expect(html).toContain('<blockquote>Callout note with <code class="inline">inline_code</code></blockquote>');
+    expect(html).toContain('<pre class="diagram"><code>+---+');
+    expect(html).toContain("<h3>Verification &amp; Acceptance Approach</h3>");
+    expect(html.indexOf("Requirements Traceability Matrix")).toBeLessThan(
+      html.indexOf("<h2>Attachment B"),
+    );
+
+    const cleanHtml = buildPrintableProposalHtml(rfp, complex, false, "executive", {
+      clean: true,
+    });
+    expect(cleanHtml).not.toContain("Draft review note:");
+    expect(cleanHtml).not.toContain("open item(s)");
   });
 });

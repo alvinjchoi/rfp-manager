@@ -76,9 +76,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
     case "pdf-html": {
       const autoPrint = request.nextUrl.searchParams.get("print") === "1";
       const rawTheme = request.nextUrl.searchParams.get("theme");
+      const clean = request.nextUrl.searchParams.get("clean") === "1";
       const theme: ProposalTheme =
         rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
-      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme);
+      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme, { clean });
       return new NextResponse(html, {
         status: 200,
         headers: {
@@ -90,6 +91,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     case "pdf": {
       const rawTheme = request.nextUrl.searchParams.get("theme");
       const download = request.nextUrl.searchParams.get("download") === "1";
+      const clean = request.nextUrl.searchParams.get("clean") === "1";
       const volume = request.nextUrl.searchParams.get("volume") ?? "all";
       const theme: ProposalTheme =
         rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
@@ -133,6 +135,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         filteredSections,
         false,
         theme,
+        { clean },
       ).replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
       const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();
       if (browserBaseUrl) {
@@ -178,6 +181,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         filteredSections,
         true,
         theme,
+        { clean },
       );
       return new NextResponse(fallbackHtml, {
         status: 200,
