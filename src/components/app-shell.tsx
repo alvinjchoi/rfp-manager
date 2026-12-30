@@ -115,6 +115,7 @@ export function AppShell({ children, counts }: AppShellProps) {
   const [profileOpen, setProfileOpen] = useState(true);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpQuery, setJumpQuery] = useState("");
+  const [expandedDetailPath, setExpandedDetailPath] = useState<string | null>(null);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -130,7 +131,16 @@ export function AppShell({ children, counts }: AppShellProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const isDetailRoute = /^\/rfps\/[^/]+$/.test(pathname);
+  const effectiveCollapsed = isDetailRoute
+    ? expandedDetailPath !== pathname
+    : collapsed;
+
   function toggleCollapsed() {
+    if (isDetailRoute) {
+      setExpandedDetailPath((prev) => (prev === pathname ? null : pathname));
+      return;
+    }
     const next = !collapsed;
     try {
       window.localStorage.setItem("rfp_sidebar_collapsed", next ? "1" : "0");
@@ -153,8 +163,6 @@ export function AppShell({ children, counts }: AppShellProps) {
 
   const activeStage = pathname === "/rfps" ? searchParams.get("stage") : null;
   const activeCategory = pathname === "/profile" ? searchParams.get("category") : null;
-  const isDetailRoute = /^\/rfps\/[^/]+$/.test(pathname);
-  const effectiveCollapsed = isDetailRoute ? true : collapsed;
   const verifiedRatio =
     counts.factsTotal > 0
       ? Math.round((counts.factsVerified / counts.factsTotal) * 100)
