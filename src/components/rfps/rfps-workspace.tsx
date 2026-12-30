@@ -714,7 +714,7 @@ export function RfpsWorkspace({
                 return (
                   <tr
                     key={item.id}
-                    onClick={() => void openDetail(item.id)}
+                    onClick={() => router.push(`/rfps/${item.id}`)}
                     className="cursor-pointer transition-colors hover:bg-[var(--hover)]"
                   >
                     <td className="px-5 py-4">
@@ -773,10 +773,20 @@ export function RfpsWorkspace({
                         >
                           <button
                             type="button"
+                            onClick={() => {
+                              setMenuOpenId(null);
+                              router.push(`/rfps/${item.id}`);
+                            }}
+                            className="flex w-full items-center rounded px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                          >
+                            Open workspace
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void openDetail(item.id)}
                             className="flex w-full items-center rounded px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
                           >
-                            Open draft details
+                            Quick edit details
                           </button>
                           {item.sourceUrl ? (
                             <a
@@ -868,7 +878,7 @@ export function RfpsWorkspace({
                         <button
                           key={item.id}
                           type="button"
-                          onClick={() => void openDetail(item.id)}
+                          onClick={() => router.push(`/rfps/${item.id}`)}
                           className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg-surface)] p-3 text-left transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--hover)]"
                         >
                           <p className="text-sm font-semibold leading-snug text-[var(--ink)]">
