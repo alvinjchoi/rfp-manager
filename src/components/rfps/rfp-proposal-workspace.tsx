@@ -2,20 +2,30 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeft,
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   Loader2,
+  MoreHorizontal,
   Printer,
+  RefreshCw,
+  Send,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
-import { MATCH_STATUSES, RFP_STAGES, type MatchStatus, type RfpStage } from "@/db/schema";
+import {
+  MATCH_STATUSES,
+  RFP_STAGES,
+  type MatchStatus,
+  type RfpStage,
+} from "@/db/schema";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { ExportReadiness } from "@/lib/export/proposal";
 import { RFP_STAGE_META, type RfpDetail } from "@/lib/rfps/types";
@@ -25,6 +35,8 @@ interface RfpProposalWorkspaceProps {
   initialSections: ProposalSectionRecord[];
   initialReadiness: ExportReadiness;
 }
+
+type WorkspaceTab = "proposal" | "summary" | "requirements" | "source";
 
 const MATCH_LABELS: Record<MatchStatus, string> = {
   unreviewed: "Unreviewed",
@@ -36,6 +48,74 @@ const MATCH_LABELS: Record<MatchStatus, string> = {
   fail: "Fail",
 };
 
+const QUICK_PROMPTS = [
+  "What matters most to them?",
+  "Which gaps should I address?",
+  "What should I ask them?",
+];
+
+function FitRingLarge({ covered, total }: { covered: number; total: number }) {
+  const ratio = total > 0 ? Math.min(1, Math.max(0, covered / total)) : 0;
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - ratio);
+
+  return (
+    <div className="relative grid size-11 place-items-center">
+      <svg className="size-11 -rotate-90" viewBox="0 0 44 44" aria-hidden="true">
+        <circle
+          cx="22"
+          cy="22"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          className="text-[var(--line-strong)]"
+        />
+        {total > 0 ? (
+          <circle
+            cx="22"
+            cy="22"
+            r={r}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeDasharray={c}
+            strokeDashoffset={offset}
+            strokeLinecap="round"
+            className="text-[var(--ink)]"
+          />
+        ) : null}
+      </svg>
+      <span className="absolute text-[10.5px] font-semibold tabular-nums text-[var(--ink)]">
+        {total > 0 ? `${covered}/${total}` : "–"}
+      </span>
+    </div>
+  );
+}
+
+function ReqDot({ status }: { status: MatchStatus }) {
+  if (status === "covered" || status === "pass") {
+    return (
+      <span className="grid size-5 place-items-center rounded-full bg-[var(--primary)] text-[var(--on-primary)]">
+        <Check className="h-3 w-3 stroke-[2.5]" />
+      </span>
+    );
+  }
+  if (status === "partial") {
+    return (
+      <span className="grid size-5 place-items-center rounded-full border border-amber-300 bg-amber-50 text-[11px] font-semibold leading-none text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+        ~
+      </span>
+    );
+  }
+  return (
+    <span className="grid size-5 place-items-center rounded-full border border-[var(--line-strong)] bg-[var(--bg-card)] text-[10px] font-semibold leading-none text-[var(--muted)]">
+      {status === "unverified" ? "?" : "!"}
+    </span>
+  );
+}
+
 export function RfpProposalWorkspace({
   initialRfp,
   initialSections,
@@ -45,30 +125,66 @@ export function RfpProposalWorkspace({
   const [rfp, setRfp] = useState<RfpDetail>(initialRfp);
   const [sections, setSections] = useState<ProposalSectionRecord[]>(initialSections);
   const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
-  const [tab, setTab] = useState<"draft" | "requirements">("draft");
+  const [tab, setTab] = useState<WorkspaceTab>("proposal");
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(
+    initialSections[0]?.id ?? null,
+  );
 
   const [generating, setGenerating] = useState(false);
   const [reextracting, setReextracting] = useState(false);
   const [rescoring, setRescoring] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
+  const [savingSummary, setSavingSummary] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [banner, setBanner] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
   const [draftBodies, setDraftBodies] = useState<Record<string, string>>(() =>
     Object.fromEntries(initialSections.map((s) => [s.id, s.bodyMarkdown])),
   );
+  const [summaryNote, setSummaryNote] = useState(initialRfp.summary ?? "");
+  const [nextActionNote, setNextActionNote] = useState(initialRfp.nextAction ?? "");
   const [newReqText, setNewReqText] = useState("");
+
+  // Floating Ask / Change AI composer state
+  const [composerMode, setComposerMode] = useState<"ask" | "change">("ask");
+  const [composerInput, setComposerInput] = useState("");
+  const [composerSending, setComposerSending] = useState(false);
+  const [assistantReply, setAssistantReply] = useState<{
+    mode: "ask" | "change";
+    prompt: string;
+    answer: string;
+  } | null>(null);
+
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDocClick(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [menuOpen]);
 
   async function refreshRfp() {
     const res = await fetch(`/api/rfps/${rfp.id}`, { cache: "no-store" });
     if (res.ok) {
       const data = (await res.json()) as { rfp: RfpDetail };
       setRfp(data.rfp);
+      setSummaryNote(data.rfp.summary ?? "");
+      setNextActionNote(data.rfp.nextAction ?? "");
       router.refresh();
     }
   }
 
   async function handleGenerateDraft() {
+    setMenuOpen(false);
     setGenerating(true);
     setBanner(null);
+    setTab("proposal");
     try {
       const res = await fetch(`/api/rfps/${rfp.id}/draft`, { method: "POST" });
       const data = (await res.json()) as {
@@ -83,6 +199,7 @@ export function RfpProposalWorkspace({
       }
       setSections(data.sections);
       setReadiness(data.readiness);
+      setActiveSectionId(data.sections[0]?.id ?? null);
       setDraftBodies(
         Object.fromEntries(data.sections.map((s) => [s.id, s.bodyMarkdown])),
       );
@@ -91,8 +208,8 @@ export function RfpProposalWorkspace({
         text: data.warning
           ? data.warning
           : data.usedLlm
-            ? `Drafted ${data.sections.length} fact-guarded section(s) with LLM.`
-            : `Drafted ${data.sections.length} grounded template section(s) from Master Profile facts.`,
+            ? `Drafted ${data.sections.length} fact-guarded section(s).`
+            : `Drafted ${data.sections.length} grounded template section(s).`,
       });
     } catch (error) {
       setBanner({
@@ -142,7 +259,11 @@ export function RfpProposalWorkspace({
     });
     if (!res.ok) return;
     const data = (await res.json()) as { readiness: ExportReadiness };
-    setSections((prev) => prev.filter((s) => s.id !== sectionId));
+    setSections((prev) => {
+      const next = prev.filter((s) => s.id !== sectionId);
+      if (activeSectionId === sectionId) setActiveSectionId(next[0]?.id ?? null);
+      return next;
+    });
     setReadiness(data.readiness);
   }
 
@@ -155,11 +276,38 @@ export function RfpProposalWorkspace({
     if (res.ok) await refreshRfp();
   }
 
+  async function handleSaveSummary(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSavingSummary(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/rfps/${rfp.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          summary: summaryNote.trim() || null,
+          nextAction: nextActionNote.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save notes");
+      await refreshRfp();
+      setBanner({ tone: "ok", text: "Saved brief notes." });
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Failed to save notes",
+      });
+    } finally {
+      setSavingSummary(false);
+    }
+  }
+
   async function handleReextract() {
+    setMenuOpen(false);
     setReextracting(true);
     setBanner(null);
     try {
-      const res = await fetch(`/api/rfps/${rfp.id}/reextract?refetch=1`, {
+      const res = await fetch(`/api/rfps/${rfp.id}/reextract?refetch=1&replace=1`, {
         method: "POST",
       });
       const data = (await res.json()) as {
@@ -179,7 +327,7 @@ export function RfpProposalWorkspace({
           ? data.warning
           : data.usedLlm
             ? "Re-extracted metadata and requirements with LLM."
-            : `Re-extracted metadata${data.rfp.dueDate ? ` (due ${data.rfp.dueDate})` : ""}.`,
+            : "Re-extracted metadata from source.",
       });
     } catch (error) {
       setBanner({
@@ -226,339 +374,741 @@ export function RfpProposalWorkspace({
     if (res.ok) await refreshRfp();
   }
 
-  return (
-    <div className="max-w-5xl space-y-6">
-      <div className="space-y-3">
-        <Link
-          href={`/rfps?stage=${rfp.stage}`}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to {RFP_STAGE_META[rfp.stage].label}
-        </Link>
+  async function sendComposer(promptOverride?: string, modeOverride?: "ask" | "change") {
+    const prompt = (promptOverride ?? composerInput).trim();
+    const mode = modeOverride ?? composerMode;
+    if (!prompt || composerSending) return;
 
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={rfp.stage}
-                onChange={(e) => void handleStageChange(e.target.value as RfpStage)}
-                className="rounded-full border border-[var(--line-strong)] bg-[var(--bg-card)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink)]"
-              >
-                {RFP_STAGES.map((stage) => (
-                  <option key={stage} value={stage}>
-                    {RFP_STAGE_META[stage].label}
-                  </option>
-                ))}
-              </select>
-              <span className="text-xs text-[var(--muted)]">
-                {[rfp.issuer, rfp.region, rfp.dueDate ? `Due ${rfp.dueDate}` : null]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
+    setComposerSending(true);
+    setBanner(null);
+    if (!promptOverride) setComposerInput("");
+    try {
+      const res = await fetch(`/api/rfps/${rfp.id}/assistant`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          prompt,
+          sectionId: activeSectionId,
+        }),
+      });
+      const data = (await res.json()) as {
+        mode?: "ask" | "change";
+        answer?: string;
+        section?: ProposalSectionRecord;
+        readiness?: ExportReadiness;
+        error?: string;
+      };
+      if (!res.ok || !data.answer) {
+        throw new Error(data.error ?? "Assistant request failed");
+      }
+      if (data.mode === "change" && data.section && data.readiness) {
+        setSections((prev) =>
+          prev.map((s) => (s.id === data.section!.id ? data.section! : s)),
+        );
+        setDraftBodies((prev) => ({
+          ...prev,
+          [data.section!.id]: data.section!.bodyMarkdown,
+        }));
+        setReadiness(data.readiness);
+        setTab("proposal");
+      }
+      setAssistantReply({ mode, prompt, answer: data.answer });
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Assistant request failed",
+      });
+    } finally {
+      setComposerSending(false);
+    }
+  }
+
+  const activeSection = sections.find((s) => s.id === activeSectionId) ?? sections[0] ?? null;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[var(--bg-surface)]">
+      {/* Dossier single-row top header bar */}
+      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--bg-card)]/95 px-5 py-3 backdrop-blur">
+        <div className="min-w-0 flex-1">
+          <nav
+            aria-label="Breadcrumb"
+            className="flex items-center gap-1.5 text-[11.5px] text-[var(--muted)]"
+          >
+            <Link href="/rfps" className="hover:text-[var(--ink)]">
+              Opportunities
+            </Link>
+            <span>/</span>
+            <Link
+              href={`/rfps?stage=${rfp.stage}`}
+              className="hover:text-[var(--ink)]"
+            >
+              {RFP_STAGE_META[rfp.stage].label}
+            </Link>
+          </nav>
+          <h1 className="truncate font-serif text-[22px] font-medium leading-tight tracking-tight text-[var(--ink)]">
+            {rfp.title}
+          </h1>
+        </div>
+
+        {/* Center segmented tabs */}
+        <div
+          role="tablist"
+          aria-label="Opportunity workspace"
+          className="inline-flex shrink-0 rounded-[9px] border border-[var(--line)] bg-[var(--bg-surface)] p-0.5"
+        >
+          {(
+            [
+              ["proposal", "Proposal"],
+              ["summary", "Summary"],
+              ["requirements", "Requirements"],
+              ["source", "Source"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`rounded-[7px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                tab === key
+                  ? "bg-[var(--bg-card)] text-[var(--ink)] shadow-xs"
+                  : "text-[var(--muted)] hover:text-[var(--ink)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Right actions */}
+        <div className="relative flex shrink-0 items-center gap-2">
+          <div className="relative inline-flex items-center">
+            <span
+              className={`pointer-events-none absolute left-2.5 size-1.5 rounded-full ${RFP_STAGE_META[rfp.stage].dotClass}`}
+            />
+            <select
+              aria-label="Stage"
+              value={rfp.stage}
+              onChange={(e) => void handleStageChange(e.target.value as RfpStage)}
+              className="h-9 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] pr-3 pl-5 text-[13px] font-medium text-[var(--ink)] outline-none hover:bg-[var(--hover)]"
+            >
+              {RFP_STAGES.map((stage) => (
+                <option key={stage} value={stage}>
+                  {RFP_STAGE_META[stage].label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            disabled={generating}
+            onClick={() => void handleGenerateDraft()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[var(--primary)] px-3.5 text-[13px] font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60"
+          >
+            {generating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" />
+            )}
+            {generating
+              ? "Drafting…"
+              : sections.length > 0
+                ? "Regenerate"
+                : "Finish draft"}
+          </button>
+
+          <button
+            type="button"
+            aria-label="More actions"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className="grid size-9 place-items-center rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+
+          {menuOpen ? (
+            <div
+              ref={menuRef}
+              className="absolute top-11 right-0 z-30 w-48 rounded-xl border border-[var(--line-strong)] bg-[var(--bg-card)] p-1.5 text-left shadow-xl"
+            >
               {rfp.sourceUrl ? (
-                <a
-                  href={rfp.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                <button
+                  type="button"
+                  disabled={reextracting}
+                  onClick={() => void handleReextract()}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[var(--ink)] hover:bg-[var(--hover)] disabled:opacity-50"
                 >
-                  Source <ExternalLink className="h-3 w-3" />
-                </a>
+                  <RefreshCw className={`h-3.5 w-3.5 ${reextracting ? "animate-spin" : ""}`} />
+                  {reextracting ? "Re-extracting…" : "Re-extract from link"}
+                </button>
+              ) : null}
+              <div className="my-1 border-t border-[var(--line)]" />
+              <p className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--muted)]">
+                Export package
+              </p>
+              <a
+                href={`/api/rfps/${rfp.id}/export?format=md`}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Markdown (.md)
+              </a>
+              <a
+                href={`/api/rfps/${rfp.id}/export?format=pdf-html`}
+                target="_blank"
+                rel="noreferrer"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print / PDF
+              </a>
+              <a
+                href={`/api/rfps/${rfp.id}/export?format=matrix-csv`}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Matrix CSV
+              </a>
+              <a
+                href={`/api/rfps/${rfp.id}/export?format=matrix-md`}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Matrix MD
+              </a>
+              {rfp.sourceUrl || rfp.supportingUrl ? (
+                <>
+                  <div className="my-1 border-t border-[var(--line)]" />
+                  {rfp.sourceUrl ? (
+                    <a
+                      href={rfp.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                    >
+                      <span>Open source</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                  {rfp.supportingUrl ? (
+                    <a
+                      href={rfp.supportingUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                    >
+                      <span>Open supporting</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                </>
               ) : null}
             </div>
-            <h1 className="font-serif text-[28px] font-medium leading-tight tracking-tight">
-              {rfp.title}
-            </h1>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            {rfp.sourceUrl ? (
-              <button
-                type="button"
-                disabled={reextracting}
-                onClick={() => void handleReextract()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-sm font-medium text-[var(--ink)] hover:bg-[var(--hover)] disabled:opacity-60"
-              >
-                {reextracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                {reextracting ? "Extracting…" : "Re-extract"}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => void handleGenerateDraft()}
-              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-[8px] bg-[var(--primary)] px-4 text-sm font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60"
-            >
-              {generating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Sparkles className="h-4 w-4" />
-              )}
-              {generating
-                ? "Drafting…"
-                : sections.length > 0
-                  ? "Regenerate Draft"
-                  : "Generate Draft"}
-            </button>
-          </div>
+          ) : null}
         </div>
-      </div>
+      </header>
 
-      {/* Export bar + pre-export readiness gate */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--bg-card)] px-4 py-3">
-        <div className="flex items-center gap-2 text-xs">
-          {sections.length === 0 ? (
-            <span className="text-[var(--muted)]">
-              Generate a fact-guarded draft to check export readiness.
-            </span>
-          ) : readiness.ready ? (
-            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
-              <CheckCircle2 className="h-4 w-4" />
-              Ready to export (0 gaps, 0 unknown citations)
-            </span>
-          ) : (
-            <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              {readiness.totalGaps} [GAP] marker(s)
-              {readiness.unknownCitations.length > 0
-                ? ` · Unknown citations: ${readiness.unknownCitations.join(", ")}`
-                : ""}
-              {readiness.unverifiedCitations.length > 0
-                ? ` · Unverified: ${readiness.unverifiedCitations.join(", ")}`
-                : ""}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={`/api/rfps/${rfp.id}/export?format=md`}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Markdown
-          </a>
-          <a
-            href={`/api/rfps/${rfp.id}/export?format=pdf-html`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            Print / PDF
-          </a>
-          <a
-            href={`/api/rfps/${rfp.id}/export?format=matrix-csv`}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            Matrix CSV
-          </a>
-          <a
-            href={`/api/rfps/${rfp.id}/export?format=matrix-md`}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Matrix MD
-          </a>
-        </div>
-      </div>
-
-      {banner ? (
-        <div
-          className={`rounded-lg border px-3.5 py-2 text-sm ${
-            banner.tone === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
-              : banner.tone === "warn"
-                ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
-                : "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200"
-          }`}
+      {/* Main body: vertical Fit Rail + calm centered canvas */}
+      <div className="flex min-h-0 flex-1">
+        {/* Left vertical Fit Rail */}
+        <aside
+          aria-label="Requirement fit rail"
+          className="hidden w-[64px] shrink-0 flex-col items-center gap-3 border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 py-5 sm:flex"
         >
-          {banner.text}
-        </div>
-      ) : null}
-
-      {/* Tabs */}
-      <div className="flex gap-2 border-b border-[var(--line)] pb-2">
-        <button
-          type="button"
-          onClick={() => setTab("draft")}
-          className={`rounded-[7px] px-3 py-1.5 text-sm font-medium ${
-            tab === "draft"
-              ? "bg-[var(--selected)] text-[var(--ink)]"
-              : "text-[var(--muted)] hover:text-[var(--ink)]"
-          }`}
-        >
-          Draft sections ({sections.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("requirements")}
-          className={`rounded-[7px] px-3 py-1.5 text-sm font-medium ${
-            tab === "requirements"
-              ? "bg-[var(--selected)] text-[var(--ink)]"
-              : "text-[var(--muted)] hover:text-[var(--ink)]"
-          }`}
-        >
-          Requirements ({rfp.requirementsCovered}/{rfp.requirementsTotal})
-        </button>
-      </div>
-
-      {tab === "draft" ? (
-        sections.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--bg-card)] p-10 text-center">
-            <p className="text-sm font-medium">No draft sections yet.</p>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              Click <strong>Generate Draft</strong> to produce an executive summary
-              and requirement responses grounded strictly in your Master Profile.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {sections.map((section) => (
-              <article
-                key={section.id}
-                className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-5"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-1">
-                    <h2 className="text-base font-semibold">{section.title}</h2>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {section.citedFactCodes.map((code) => (
-                        <code
-                          key={code}
-                          className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink)]"
-                        >
-                          [{code}]
-                        </code>
-                      ))}
-                      {section.gapCount > 0 ? (
-                        <span className="rounded bg-red-100 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
-                          {section.gapCount} GAP
-                        </span>
-                      ) : null}
-                      {section.unknownCodes.length > 0 ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                          Unknown: {section.unknownCodes.join(", ")}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={savingId === section.id}
-                      onClick={() => void handleSaveSection(section.id)}
-                      className="rounded-[7px] border border-[var(--line-strong)] px-3 py-1 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
-                    >
-                      {savingId === section.id ? "Saving…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteSection(section.id)}
-                      className="rounded p-1 text-[var(--muted)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
-                      aria-label={`Delete ${section.title}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <textarea
-                  rows={6}
-                  value={draftBodies[section.id] ?? ""}
-                  onChange={(e) =>
-                    setDraftBodies((prev) => ({
-                      ...prev,
-                      [section.id]: e.target.value,
-                    }))
-                  }
-                  className="w-full rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--line-strong)]"
-                />
-              </article>
-            ))}
-          </div>
-        )
-      ) : (
-        <div className="space-y-4">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={rescoring || rfp.requirements.length === 0}
-              onClick={() => void handleRescore()}
-              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
-            >
-              {rescoring ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-              Check again
-            </button>
-          </div>
-
-          <ul className="space-y-2">
-            {rfp.requirements.map((req) => (
-              <li
-                key={req.id}
-                className="rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-4 text-sm"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <span className="font-mono text-xs font-semibold text-[var(--muted)]">
-                      {req.refCode}
-                    </span>
-                    <p>{req.text}</p>
-                    {req.matchedFactCodes.length > 0 || req.matchNote ? (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-[var(--muted)]">
-                        {req.matchedFactCodes.map((code) => (
-                          <code
-                            key={code}
-                            className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink)]"
-                          >
-                            {code}
-                          </code>
-                        ))}
-                        {req.matchNote ? <span>{req.matchNote}</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                  <select
-                    value={req.matchStatus}
-                    onChange={(e) =>
-                      void handleReqStatus(req.id, e.target.value as MatchStatus)
-                    }
-                    className="shrink-0 rounded border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
-                  >
-                    {MATCH_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {MATCH_LABELS[st]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </li>
-            ))}
-          </ul>
-
-          <form
-            onSubmit={(e) => void handleAddRequirement(e)}
-            className="flex gap-2"
+          <button
+            type="button"
+            onClick={() => setTab("requirements")}
+            title={`Show how you fit: ${rfp.requirementsCovered} of ${rfp.requirementsTotal} covered`}
+            className="rounded-full transition-transform hover:scale-105"
           >
-            <input
-              type="text"
-              value={newReqText}
-              onChange={(e) => setNewReqText(e.target.value)}
-              placeholder="Add requirement or eligibility gate…"
-              className="h-9 flex-1 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-sm"
+            <FitRingLarge
+              covered={rfp.requirementsCovered}
+              total={rfp.requirementsTotal}
             />
-            <button
-              type="submit"
-              disabled={!newReqText.trim()}
-              className="h-9 rounded-[8px] bg-[var(--primary)] px-4 text-sm font-medium text-[var(--on-primary)] disabled:opacity-60"
-            >
-              Add
-            </button>
-          </form>
+          </button>
+
+          <div className="flex flex-col items-center gap-2 pt-1">
+            {rfp.requirements.slice(0, 14).map((req) => (
+              <button
+                key={req.id}
+                type="button"
+                onClick={() => setTab("requirements")}
+                title={`${req.refCode} · ${MATCH_LABELS[req.matchStatus]} · ${req.text.slice(0, 90)}`}
+                className="transition-transform hover:scale-110"
+              >
+                <ReqDot status={req.matchStatus} />
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        {/* Scrollable document canvas */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="mx-auto w-full max-w-4xl flex-1 px-6 py-8 pb-44">
+            {banner ? (
+              <div
+                className={`mb-5 flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-sm ${
+                  banner.tone === "ok"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
+                    : banner.tone === "warn"
+                      ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                      : "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200"
+                }`}
+              >
+                <span>{banner.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setBanner(null)}
+                  className="opacity-70 hover:opacity-100"
+                  aria-label="Dismiss"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ) : null}
+
+            {tab === "proposal" ? (
+              sections.length === 0 ? (
+                <div className="flex min-h-[46vh] flex-col items-center justify-center gap-4 text-center">
+                  <p className="text-sm text-[var(--muted)]">
+                    This opportunity was created without a proposal draft.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={generating}
+                    onClick={() => void handleGenerateDraft()}
+                    className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-5 text-sm font-medium text-[var(--ink)] shadow-xs hover:bg-[var(--hover)] disabled:opacity-60"
+                  >
+                    {generating ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    {generating ? "Writing draft…" : "Write the proposal draft"}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Subtle readiness indicator */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                    {readiness.ready ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Ready to export (0 gaps, 0 unknown citations)
+                      </span>
+                    ) : (
+                      <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        {readiness.totalGaps} [GAP] marker(s)
+                        {readiness.unknownCitations.length > 0
+                          ? ` · Unknown: ${readiness.unknownCitations.join(", ")}`
+                          : ""}
+                        {readiness.unverifiedCitations.length > 0
+                          ? ` · Unverified: ${readiness.unverifiedCitations.join(", ")}`
+                          : ""}
+                      </span>
+                    )}
+                    <span className="text-[var(--muted)]">
+                      Click a section to target it in Change mode
+                    </span>
+                  </div>
+
+                  {sections.map((section) => {
+                    const selected = activeSection?.id === section.id;
+                    return (
+                      <article
+                        key={section.id}
+                        onClick={() => setActiveSectionId(section.id)}
+                        className={`space-y-3 rounded-xl border bg-[var(--bg-card)] p-5 transition-colors ${
+                          selected
+                            ? "border-[var(--primary)]/40 shadow-xs"
+                            : "border-[var(--line)]"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1.5">
+                            <h2 className="text-[15px] font-semibold text-[var(--ink)]">
+                              {section.title}
+                            </h2>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {section.citedFactCodes.map((code) => (
+                                <code
+                                  key={code}
+                                  className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink)]"
+                                >
+                                  {code}
+                                </code>
+                              ))}
+                              {section.gapCount > 0 ? (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                  {section.gapCount} GAP
+                                </span>
+                              ) : null}
+                              {section.unknownCodes.length > 0 ? (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                  Unknown: {section.unknownCodes.join(", ")}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingId === section.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleSaveSection(section.id);
+                              }}
+                              className="rounded-[7px] border border-[var(--line-strong)] px-3 py-1 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
+                            >
+                              {savingId === section.id ? "Saving…" : "Save"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeleteSection(section.id);
+                              }}
+                              className="rounded p-1 text-[var(--muted)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
+                              aria-label={`Delete ${section.title}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <textarea
+                          rows={6}
+                          value={draftBodies[section.id] ?? ""}
+                          onChange={(e) =>
+                            setDraftBodies((prev) => ({
+                              ...prev,
+                              [section.id]: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] px-3.5 py-3 text-[13.5px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--line-strong)]"
+                        />
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : tab === "summary" ? (
+              <form
+                onSubmit={(e) => void handleSaveSummary(e)}
+                className="space-y-5 rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-6"
+              >
+                <div className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Issuer</p>
+                    <p className="mt-0.5 font-medium">{rfp.issuer || "–"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Region</p>
+                    <p className="mt-0.5 font-medium">{rfp.region || "–"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Bid due</p>
+                    <p className="mt-0.5 font-medium tabular-nums">
+                      {rfp.dueDate || "–"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Q&amp;A deadline</p>
+                    <p className="mt-0.5 font-medium tabular-nums">
+                      {rfp.qaDeadline || "–"}
+                    </p>
+                  </div>
+                </div>
+
+                <label className="block space-y-1.5 text-sm">
+                  <span className="font-medium">Next step note</span>
+                  <input
+                    type="text"
+                    value={nextActionNote}
+                    onChange={(e) => setNextActionNote(e.target.value)}
+                    placeholder="e.g. Confirm insurance COI before Jan 4 call"
+                    className="h-10 w-full rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 text-sm outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1.5 text-sm">
+                  <span className="font-medium">Brief &amp; notes</span>
+                  <textarea
+                    rows={10}
+                    value={summaryNote}
+                    onChange={(e) => setSummaryNote(e.target.value)}
+                    className="w-full rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm leading-relaxed outline-none"
+                  />
+                </label>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingSummary}
+                    className="h-9 rounded-[8px] bg-[var(--primary)] px-4 text-sm font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60"
+                  >
+                    {savingSummary ? "Saving…" : "Save notes"}
+                  </button>
+                </div>
+              </form>
+            ) : tab === "requirements" ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-[var(--muted)]">
+                    {rfp.requirementsCovered} of {rfp.requirementsTotal} requirements
+                    covered by verified facts.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={rescoring || rfp.requirements.length === 0}
+                    onClick={() => void handleRescore()}
+                    className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-60"
+                  >
+                    {rescoring ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                    Check again
+                  </button>
+                </div>
+
+                {rfp.requirements.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--bg-card)] p-10 text-center text-sm text-[var(--muted)]">
+                    No requirements extracted yet. Use <strong>··· → Re-extract from link</strong> or add one below.
+                  </div>
+                ) : (
+                  <ul className="space-y-2.5">
+                    {rfp.requirements.map((req) => (
+                      <li
+                        key={req.id}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-4 text-sm"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-start gap-3">
+                            <div className="pt-0.5">
+                              <ReqDot status={req.matchStatus} />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <span className="font-mono text-[11px] font-semibold text-[var(--muted)]">
+                                {req.refCode}
+                              </span>
+                              <p className="leading-snug">{req.text}</p>
+                              {req.matchedFactCodes.length > 0 || req.matchNote ? (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-[var(--muted)]">
+                                  {req.matchedFactCodes.map((code) => (
+                                    <code
+                                      key={code}
+                                      className="rounded bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink)]"
+                                    >
+                                      {code}
+                                    </code>
+                                  ))}
+                                  {req.matchNote ? <span>{req.matchNote}</span> : null}
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+                          <select
+                            value={req.matchStatus}
+                            onChange={(e) =>
+                              void handleReqStatus(req.id, e.target.value as MatchStatus)
+                            }
+                            className="shrink-0 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
+                          >
+                            {MATCH_STATUSES.map((st) => (
+                              <option key={st} value={st}>
+                                {MATCH_LABELS[st]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleAddRequirement(e)}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newReqText}
+                    onChange={(e) => setNewReqText(e.target.value)}
+                    placeholder="Add requirement or eligibility gate…"
+                    className="h-9 flex-1 rounded-[8px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newReqText.trim()}
+                    className="h-9 rounded-[8px] bg-[var(--primary)] px-4 text-sm font-medium text-[var(--on-primary)] disabled:opacity-60"
+                  >
+                    Add
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-6 text-sm">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Source URL</p>
+                    {rfp.sourceUrl ? (
+                      <a
+                        href={rfp.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-0.5 inline-flex items-center gap-1 break-all text-xs underline underline-offset-2"
+                      >
+                        {rfp.sourceUrl}
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <p className="mt-0.5 text-xs text-[var(--muted)]">–</p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-xs text-[var(--muted)]">Supporting URL</p>
+                    {rfp.supportingUrl ? (
+                      <a
+                        href={rfp.supportingUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-0.5 inline-flex items-center gap-1 break-all text-xs underline underline-offset-2"
+                      >
+                        {rfp.supportingUrl}
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <p className="mt-0.5 text-xs text-[var(--muted)]">–</p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                  <span className="rounded bg-[var(--selected)] px-2 py-0.5 font-medium text-[var(--ink)]">
+                    {rfp.fetchStatus}
+                  </span>
+                  {rfp.fetchNote ? <span>{rfp.fetchNote}</span> : null}
+                </div>
+                <pre className="max-h-[55vh] overflow-auto rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink)]">
+                  {rfp.rawText || "No source text cached yet."}
+                </pre>
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </div>
+
+      {/* Floating bottom Ask / Change AI Composer (Dossier signature) */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 flex flex-col items-center px-4 md:pl-[64px]">
+        <div className="pointer-events-auto w-full max-w-3xl space-y-2">
+          {assistantReply ? (
+            <div className="rounded-2xl border border-[var(--line-strong)] bg-[var(--bg-card)] p-4 text-sm shadow-xl">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+                <span className="font-medium text-[var(--ink)]">
+                  {assistantReply.mode === "change" ? "Updated draft" : assistantReply.prompt}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAssistantReply(null)}
+                  className="rounded p-0.5 hover:bg-[var(--hover)]"
+                  aria-label="Close response"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto whitespace-pre-wrap text-[13.5px] leading-relaxed text-[var(--ink)]">
+                {assistantReply.answer}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-2xl border border-[var(--line-strong)] bg-[var(--bg-card)] p-3 shadow-lg">
+            <div className="mb-2.5 flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_PROMPTS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={composerSending}
+                    onClick={() => void sendComposer(q, "ask")}
+                    className="rounded-full border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--ink)] disabled:opacity-50"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Composer mode"
+                className="inline-flex rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] p-0.5 text-[11.5px]"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={composerMode === "change"}
+                  disabled={sections.length === 0}
+                  onClick={() => setComposerMode("change")}
+                  className={`rounded-[6px] px-2.5 py-1 font-medium transition-colors disabled:opacity-40 ${
+                    composerMode === "change"
+                      ? "bg-[var(--bg-card)] text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)]"
+                  }`}
+                >
+                  Change
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={composerMode === "ask"}
+                  onClick={() => setComposerMode("ask")}
+                  className={`rounded-[6px] px-2.5 py-1 font-medium transition-colors ${
+                    composerMode === "ask"
+                      ? "bg-[var(--bg-card)] text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)]"
+                  }`}
+                >
+                  Ask
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendComposer();
+              }}
+              className="flex items-center gap-2"
+            >
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+              <input
+                type="text"
+                value={composerInput}
+                onChange={(e) => setComposerInput(e.target.value)}
+                placeholder={
+                  composerMode === "change" && activeSection
+                    ? `Rewrite "${activeSection.title.slice(0, 42)}"…`
+                    : "Ask about this RFP, or how you fit it"
+                }
+                className="h-8 flex-1 bg-transparent text-sm text-[var(--ink)] outline-none placeholder:text-[var(--muted)]"
+              />
+              <button
+                type="submit"
+                disabled={composerSending || !composerInput.trim()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--on-primary)] transition-colors hover:bg-[var(--primary-hover)] disabled:opacity-40"
+              >
+                {composerSending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3 w-3" />
+                )}
+                Send
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

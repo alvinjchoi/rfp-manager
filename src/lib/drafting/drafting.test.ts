@@ -75,6 +75,25 @@ describe("draft validator and generator", () => {
     expect(validation.uncitedSentences).toBe(2);
   });
 
+  it("extracts comma-separated citations inside one bracket group", () => {
+    const handle = createTestDb();
+    const f1 = createFact(
+      { code: "CO-001", category: "company_overview", title: "Legal", content: "Corp.", verified: true },
+      handle,
+    );
+    const f2 = createFact(
+      { code: "CAP-001", category: "capability", title: "Web", content: "Web apps.", verified: true },
+      handle,
+    );
+    const validation = validateDraftMarkdown(
+      "Delivered hospitality platforms since 2019 [CO-001, CAP-001, FAKE-999].",
+      [f1, f2],
+    );
+    expect(validation.citedFactCodes).toEqual(["CAP-001", "CO-001"]);
+    expect(validation.unknownCodes).toEqual(["FAKE-999"]);
+    expect(validation.uncitedSentences).toBe(0);
+  });
+
   it("generates grounded fallback sections with explicit GAP markers", async () => {
     const handle = createTestDb();
     createFact(

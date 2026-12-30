@@ -153,6 +153,8 @@ export function AppShell({ children, counts }: AppShellProps) {
 
   const activeStage = pathname === "/rfps" ? searchParams.get("stage") : null;
   const activeCategory = pathname === "/profile" ? searchParams.get("category") : null;
+  const isDetailRoute = /^\/rfps\/[^/]+$/.test(pathname);
+  const effectiveCollapsed = isDetailRoute ? true : collapsed;
   const verifiedRatio =
     counts.factsTotal > 0
       ? Math.round((counts.factsVerified / counts.factsTotal) * 100)
@@ -169,7 +171,7 @@ export function AppShell({ children, counts }: AppShellProps) {
   }, [jumpQuery]);
 
   function renderSidebarContent(isMobile: boolean) {
-    const compact = collapsed && !isMobile;
+    const compact = effectiveCollapsed && !isMobile;
 
     return (
       <div className="flex h-full flex-col">
@@ -566,13 +568,17 @@ export function AppShell({ children, counts }: AppShellProps) {
         <aside
           aria-label="Sidebar"
           className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-[var(--line)] bg-[var(--bg-sidebar)] transition-[width] duration-200 md:flex ${
-            collapsed ? "w-[64px]" : "w-[264px]"
+            effectiveCollapsed ? "w-[64px]" : "w-[264px]"
           }`}
         >
           {renderSidebarContent(false)}
         </aside>
 
-        <main className="min-w-0 flex-1 px-6 py-8 md:px-10">{children}</main>
+        <main
+          className={`min-w-0 flex-1 ${isDetailRoute ? "p-0" : "px-6 py-8 md:px-10"}`}
+        >
+          {children}
+        </main>
       </div>
 
       {/* Quick jump palette (⌘K) */}

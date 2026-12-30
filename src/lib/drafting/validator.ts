@@ -10,13 +10,28 @@ export interface DraftValidationResult {
   uncitedSentences: number;
 }
 
-const CITATION_PATTERN = /\[([A-Z][A-Z0-9_-]{1,31})\]/g;
+const BRACKET_GROUP_PATTERN = /\[([A-Z][A-Z0-9_-]{1,31}(?:\s*,\s*[A-Z][A-Z0-9_-]{1,31})*)\]/g;
 const GAP_PATTERN = /\[GAP(?::\s*([^\]]*))?\]/gi;
+
+function extractBracketCodes(text: string): string[] {
+  const codes: string[] = [];
+  for (const match of text.matchAll(BRACKET_GROUP_PATTERN)) {
+    const group = match[1];
+    if (!group) continue;
+    for (const part of group.split(",")) {
+      const code = part.trim().toUpperCase();
+      if (code && code !== "GAP" && code !== "TODO" && code !== "TBD") {
+        codes.push(code);
+      }
+    }
+  }
+  return codes;
+}
 
 /**
  * Deterministically validates a Markdown draft section against real Master
- * Profile facts: extracts [CODE] citations, flags invented/unverified codes,
- * and counts explicit [GAP: ...] placeholders.
+ * Profile facts: extracts [CODE] and [CODE1, CODE2] citations, flags
+ * invented/unverified codes, and counts explicit [GAP: ...] placeholders.
  */
 export function validateDraftMarkdown(
   markdown: string,
@@ -31,10 +46,7 @@ export function validateDraftMarkdown(
   const unknownCodes = new Set<string>();
   const unverifiedCodes = new Set<string>();
 
-  for (const match of markdown.matchAll(CITATION_PATTERN)) {
-    const code = match[1]?.toUpperCase();
-    if (!code || code === "GAP" || code === "TODO" || code === "TBD") continue;
-
+  for (const code of extractBracketCodes(markdown)) {
     const fact = factByCode.get(code);
     if (!fact) {
       unknownCodes.add(code);
@@ -64,11 +76,8 @@ export function validateDraftMarkdown(
     const stripped = line.replace(/^[-*>\d.]+\s*/, "").trim();
     if (stripped.length < 30) continue;
     if (/\[GAP(?::[^\]]*)?\]/i.test(stripped)) continue;
-    const hasValidCitation = Array.from(stripped.matchAll(CITATION_PATTERN)).some(
-      (match) => {
-        const code = match[1]?.toUpperCase();
-        return code !== undefined && validCodes.has(code);
-      },
+    const hasValidCitation = extractBracketCodes(stripped).some((code) =>
+      validCodes.has(code),
     );
     if (!hasValidCitation) {
       uncitedSentences += 1;
