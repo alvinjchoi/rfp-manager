@@ -159,15 +159,20 @@ export function createOpenAiCompatibleClient(
     headers.authorization = `Bearer ${config.apiKey.trim()}`;
   }
 
+  const usesCompletionTokens =
+    baseUrl.includes("api.openai.com") && /^(gpt-5|o1|o3|o4)/i.test(model);
+
   return makeClient(provider, model, async (options) => {
     const data = (await postJson(provider, fetchFn, endpoint, headers, {
       model,
       messages: options.messages,
-      ...(options.temperature !== undefined
+      ...(!usesCompletionTokens && options.temperature !== undefined
         ? { temperature: options.temperature }
         : {}),
       ...(options.maxTokens !== undefined
-        ? { max_tokens: options.maxTokens }
+        ? usesCompletionTokens
+          ? { max_completion_tokens: options.maxTokens }
+          : { max_tokens: options.maxTokens }
         : {}),
     })) as {
       choices?: Array<{

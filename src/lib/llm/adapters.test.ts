@@ -211,4 +211,36 @@ describe("LLM adapters", () => {
       expect(err.message).toContain(testCase.body.error.message);
     }
   });
+
+  it("uses max_completion_tokens and omits temperature for OpenAI gpt-5/o-series models", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "READY" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const client = createLlmClient(
+      {
+        provider: "openai_compatible",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-5.4-mini",
+        apiKey: "sk-test",
+      },
+      fetchMock,
+    );
+
+    const text = await client.generateText({
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 0,
+      maxTokens: 20,
+    });
+    expect(text).toBe("READY");
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body.max_completion_tokens).toBe(20);
+    expect(body.max_tokens).toBeUndefined();
+    expect(body.temperature).toBeUndefined();
+  });
 });

@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Loader2, PlugZap, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, PlugZap, RefreshCw, XCircle } from "lucide-react";
 import type { PublicLlmSettings } from "@/lib/llm/settings";
 import type { LlmProviderId } from "@/lib/llm/types";
+import { ModelSelect, type ModelOption } from "./model-select";
 
 interface LlmSettingsFormProps {
   initialSettings: PublicLlmSettings;
@@ -51,11 +52,42 @@ const GEMINI_MODEL_PRESETS = [
 ] as const;
 
 const OPENAI_PRESETS = [
-  { label: "Ollama", baseUrl: "http://localhost:11434/v1" },
-  { label: "LM Studio", baseUrl: "http://localhost:1234/v1" },
-  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { label: "Ollama", baseUrl: "http://localhost:11434/v1", defaultModel: "llama3.1:8b" },
+  { label: "LM Studio", baseUrl: "http://localhost:1234/v1", defaultModel: "" },
+  {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "openai/gpt-4.1-mini",
+  },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4.1-mini" },
 ] as const;
+
+const OPENAI_MODEL_PRESETS = [
+  "gpt-4.1-mini",
+  "gpt-4.1",
+  "gpt-5.4-mini",
+  "gpt-5.4",
+] as const;
+
+const ANTHROPIC_MODEL_PRESETS = [
+  "claude-sonnet-4-20250514",
+  "claude-3-5-sonnet-latest",
+] as const;
+
+function isModelMismatchedForPreset(model: string, presetLabel: string): boolean {
+  const trimmed = model.trim().toLowerCase();
+  if (!trimmed) return true;
+  if (presetLabel === "OpenAI") {
+    return trimmed.startsWith("gemini-") || trimmed.startsWith("claude-") || trimmed.includes(":");
+  }
+  if (presetLabel === "Ollama") {
+    return trimmed.startsWith("gemini-") || trimmed.startsWith("claude-") || trimmed.startsWith("gpt-");
+  }
+  if (presetLabel === "OpenRouter") {
+    return !trimmed.includes("/");
+  }
+  return false;
+}
 
 interface TestResult {
   ok: boolean;
@@ -78,17 +110,21 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
   );
   const [model, setModel] = useState(initialSettings.model);
   const [apiKey, setApiKey] = useState("");
+  const [editingApiKey, setEditingApiKey] = useState(false);
   const [clearApiKey, setClearApiKey] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<ModelOption[]>([]);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
 
   const meta = PROVIDER_META[provider];
-  const keepsSavedKey =
-    saved.provider === provider && saved.hasApiKey && !clearApiKey && !apiKey;
+  const hasSavedKey = saved.provider === provider && saved.hasApiKey;
+  const showConnectedKey = hasSavedKey && !editingApiKey && !clearApiKey;
 
   function selectProvider(nextProvider: LlmProviderId) {
     setProvider(nextProvider);
@@ -97,11 +133,52 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
         ? saved.baseUrl
         : PROVIDER_META[nextProvider].defaultBaseUrl,
     );
+    setModel(saved.provider === nextProvider ? saved.model : "");
+    setFetchedModels([]);
+    setModelsError(null);
     setApiKey("");
+    setEditingApiKey(false);
     setClearApiKey(false);
     setSaveMessage(null);
     setFormError(null);
     setTestResult(null);
+  }
+
+  async function handleFetchModels() {
+    setLoadingModels(true);
+    setModelsError(null);
+    try {
+      const res = await fetch("/api/settings/llm/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(buildPayload()),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        models?: ModelOption[];
+        hint?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.models) {
+        throw new Error(
+          [data.hint, data.error].filter(Boolean).join(" — ") ||
+            "Failed to fetch models.",
+        );
+      }
+      setFetchedModels(data.models);
+      if (
+        data.models.length > 0 &&
+        !data.models.some((m) => m.id === model.trim())
+      ) {
+        setModel(data.models[0]!.id);
+      }
+    } catch (error) {
+      setModelsError(
+        error instanceof Error ? error.message : "Failed to fetch models.",
+      );
+    } finally {
+      setLoadingModels(false);
+    }
   }
 
   function buildPayload() {
@@ -140,6 +217,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
 
       setSaved(data.settings);
       setApiKey("");
+      setEditingApiKey(false);
       setClearApiKey(false);
       setSaveMessage("Settings saved to SQLite.");
     } catch (error) {
@@ -189,8 +267,9 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
           </p>
         </div>
         {saved.hasApiKey ? (
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-            Key stored: {saved.apiKeyHint}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+            <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+            {testResult?.ok ? "Connected" : "Key stored"}: {saved.apiKeyHint}
           </span>
         ) : null}
       </div>
@@ -231,7 +310,18 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                   <button
                     key={preset.label}
                     type="button"
-                    onClick={() => setBaseUrl(preset.baseUrl)}
+                    onClick={() => {
+                      setBaseUrl(preset.baseUrl);
+                      setFetchedModels([]);
+                      setModelsError(null);
+                      if (
+                        preset.defaultModel &&
+                        isModelMismatchedForPreset(model, preset.label)
+                      ) {
+                        setModel(preset.defaultModel);
+                      }
+                      setTestResult(null);
+                    }}
                     className="rounded border border-zinc-200 px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
                   >
                     {preset.label}
@@ -255,9 +345,9 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
             <label htmlFor="llm-model-name" className="text-sm font-medium">
               Model Name
             </label>
-            {provider === "gemini" ? (
-              <div className="flex flex-wrap gap-1.5">
-                {GEMINI_MODEL_PRESETS.map((preset) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {provider === "gemini" ? (
+                GEMINI_MODEL_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -266,17 +356,71 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                   >
                     {preset}
                   </button>
-                ))}
-              </div>
-            ) : null}
+                ))
+              ) : provider === "openai_compatible" &&
+                baseUrl.includes("api.openai.com") ? (
+                OPENAI_MODEL_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setModel(preset)}
+                    className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  >
+                    {preset}
+                  </button>
+                ))
+              ) : provider === "anthropic" ? (
+                ANTHROPIC_MODEL_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setModel(preset)}
+                    className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  >
+                    {preset}
+                  </button>
+                ))
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void handleFetchModels()}
+                disabled={loadingModels || !baseUrl.trim()}
+                className="inline-flex items-center gap-1 rounded border border-zinc-300 bg-zinc-50 px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${loadingModels ? "animate-spin" : ""}`}
+                />
+                {loadingModels ? "Fetching..." : "Fetch Models"}
+              </button>
+            </div>
           </div>
-          <input
+          {modelsError ? (
+            <p className="text-xs text-red-600 dark:text-red-400">{modelsError}</p>
+          ) : null}
+          <ModelSelect
             id="llm-model-name"
-            type="text"
             value={model}
-            onChange={(event) => setModel(event.target.value)}
+            onChange={(nextModel) => {
+              setModel(nextModel);
+              setTestResult(null);
+            }}
+            options={
+              fetchedModels.length > 0
+                ? fetchedModels
+                : (provider === "gemini"
+                    ? GEMINI_MODEL_PRESETS
+                    : provider === "openai_compatible" &&
+                        baseUrl.includes("api.openai.com")
+                      ? OPENAI_MODEL_PRESETS
+                      : provider === "anthropic"
+                        ? ANTHROPIC_MODEL_PRESETS
+                        : []
+                  ).map((preset) => ({ id: preset, label: preset }))
+            }
             placeholder={meta.modelPlaceholder}
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            groupLabel={
+              fetchedModels.length > 0 ? "Fetched models" : "Suggested models"
+            }
           />
         </div>
 
@@ -287,35 +431,90 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
               {meta.requiresApiKey ? "(required)" : "(optional for local models)"}
             </span>
           </label>
-          <input
-            id="llm-api-key"
-            type="password"
-            value={apiKey}
-            onChange={(event) => {
-              setApiKey(event.target.value);
-              if (event.target.value) setClearApiKey(false);
-            }}
-            placeholder={
-              keepsSavedKey
-                ? `Leave blank to keep stored key (${saved.apiKeyHint})`
-                : "Enter API key"
-            }
-            autoComplete="off"
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
-          />
-          {saved.provider === provider && saved.hasApiKey ? (
-            <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          {showConnectedKey ? (
+            <div className="flex h-10 items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 dark:border-emerald-900/70 dark:bg-emerald-950/30">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 rounded-full bg-emerald-500"
+                />
+                <span className="text-sm font-medium text-emerald-800 dark:text-emerald-200">
+                  {testResult?.ok ? "Connected" : "Key saved"}
+                </span>
+                <span className="truncate font-mono text-xs text-emerald-700/90 dark:text-emerald-300/90">
+                  {saved.apiKeyHint}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingApiKey(true);
+                    setApiKey("");
+                  }}
+                  className="rounded-md border border-[var(--line-strong)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearApiKey(true);
+                    setApiKey("");
+                    setTestResult(null);
+                  }}
+                  className="rounded-md px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          ) : clearApiKey && hasSavedKey ? (
+            <div className="flex h-10 items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 dark:border-amber-900/70 dark:bg-amber-950/30">
+              <span className="text-xs font-medium text-amber-800 dark:text-amber-200">
+                Stored key ({saved.apiKeyHint}) will be removed when you click Save Settings.
+              </span>
+              <button
+                type="button"
+                onClick={() => setClearApiKey(false)}
+                className="shrink-0 rounded-md border border-amber-300 bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 dark:border-amber-800 dark:text-amber-200"
+              >
+                Undo
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
               <input
-                type="checkbox"
-                checked={clearApiKey}
+                id="llm-api-key"
+                type="password"
+                autoFocus={editingApiKey}
+                value={apiKey}
                 onChange={(event) => {
-                  setClearApiKey(event.target.checked);
-                  if (event.target.checked) setApiKey("");
+                  setApiKey(event.target.value);
+                  if (event.target.value) setClearApiKey(false);
                 }}
+                placeholder={
+                  hasSavedKey
+                    ? `Enter a new API key to replace ${saved.apiKeyHint}`
+                    : "Enter API key"
+                }
+                autoComplete="off"
+                className="w-full rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 py-2 font-mono text-sm text-[var(--ink)] focus:border-[var(--primary)] focus:outline-none"
               />
-              Remove stored API key on save
-            </label>
-          ) : null}
+              {editingApiKey && hasSavedKey ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingApiKey(false);
+                    setApiKey("");
+                  }}
+                  className="text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  Cancel replacement and keep {saved.apiKeyHint}
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
       </div>
 

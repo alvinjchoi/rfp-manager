@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
         { role: "user", content: "Reply with the exact word: READY" },
       ],
       temperature: 0,
-      maxTokens: 20,
+      maxTokens: 128,
     });
     const latencyMs = Date.now() - startedAt;
 
