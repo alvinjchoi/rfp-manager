@@ -141,4 +141,65 @@ describe("url-fetcher", () => {
     expect(res.status).toBe("failed");
     expect(res.note).toContain("private/local address");
   });
+
+  it("falls back to browser sidecar on HTTP 403 and preserves gated honesty", async () => {
+    const lookup = vi.fn();
+    const fetch403 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("Forbidden", { status: 403 }));
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          finalUrl: "https://example.org/procurement/rfp-99",
+          httpStatus: 200,
+          title: "Cloud Platform RFP",
+          text: "Request for Proposal for a scalable cloud platform with API integrations and annual maintenance. ".repeat(
+            6,
+          ),
+          gated: false,
+          note: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    try {
+      const recovered = await fetchRfpUrl("https://example.org/procurement/rfp-99", {
+        fetchFn: fetch403,
+        lookup,
+        browserFetchUrl: "http://browser:3001",
+      });
+      expect(recovered.status).toBe("ok");
+      expect(recovered.title).toBe("Cloud Platform RFP");
+      expect(recovered.note).toBe("Fetched via headless browser.");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const originalFetch2 = globalThis.fetch;
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          finalUrl: "https://example.org/login",
+          httpStatus: 200,
+          title: "Sign In",
+          text: "",
+          gated: true,
+          note: "Page requires login.",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    try {
+      const gated = await fetchRfpUrl("https://example.org/procurement/rfp-100", {
+        fetchFn: fetch403,
+        lookup,
+        browserFetchUrl: "http://browser:3001",
+      });
+      expect(gated.status).toBe("partial");
+      expect(gated.note).toBe("Page requires login.");
+    } finally {
+      globalThis.fetch = originalFetch2;
+    }
+  });
 });

@@ -7,7 +7,7 @@ import { parse, type HTMLElement, type Node } from "node-html-parser";
 import type { RfpFetchStatus } from "@/db/schema";
 
 const MAX_REDIRECTS = 5;
-const MAX_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_HTML_BYTES = 6 * 1024 * 1024;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 12_000;
 const MIN_READABLE_CHARS = 200;
@@ -96,7 +96,65 @@ export interface FetchUrlOptions {
   lookup?: LookupFunction;
   /** Override PDF text extraction in unit tests. */
   pdfExtractor?: (bytes: Uint8Array) => Promise<string>;
+  /** Override headless browser sidecar URL (defaults to BROWSER_FETCH_URL env). */
+  browserFetchUrl?: string | null;
   timeoutMs?: number;
+}
+
+interface BrowserSidecarResponse {
+  finalUrl?: string;
+  httpStatus?: number | null;
+  title?: string;
+  text?: string;
+  gated?: boolean;
+  note?: string | null;
+}
+
+async function tryBrowserFallback(
+  rawUrl: string,
+  baseResult: FetchedPageResult,
+  browserBaseUrl: string,
+  timeoutMs: number,
+): Promise<FetchedPageResult> {
+  try {
+    const endpoint = new URL("/fetch", browserBaseUrl).toString();
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: rawUrl, timeoutMs: Math.max(timeoutMs, 20_000) }),
+      signal: AbortSignal.timeout(Math.max(timeoutMs, 25_000) + 5_000),
+    });
+    if (!res.ok) return baseResult;
+    const data = (await res.json()) as BrowserSidecarResponse;
+    if (data.gated) {
+      return {
+        ...baseResult,
+        finalUrl: data.finalUrl || baseResult.finalUrl,
+        httpStatus: data.httpStatus ?? baseResult.httpStatus,
+        status: "partial",
+        note: data.note || "Page requires login or human verification.",
+      };
+    }
+    const text = (data.text ?? "").trim().slice(0, 24_000);
+    if (text.length < MIN_READABLE_CHARS) return baseResult;
+
+    const finalParsed = new URL(data.finalUrl || rawUrl);
+    return {
+      finalUrl: finalParsed.toString(),
+      status: "ok",
+      httpStatus: data.httpStatus ?? baseResult.httpStatus,
+      contentType: "text/html",
+      title: (data.title?.trim() || baseResult.title || deriveTitleFromUrl(finalParsed)).slice(0, 200),
+      issuer: baseResult.issuer || deriveIssuerFromUrl(finalParsed),
+      description: baseResult.description,
+      text,
+      source: "page",
+      doubtful: false,
+      note: "Fetched via headless browser.",
+    };
+  } catch {
+    return baseResult;
+  }
 }
 
 export function isBlockedIp(address: string): boolean {
@@ -534,7 +592,26 @@ export async function fetchRfpUrl(
   const deadline = Date.now() + timeoutMs;
   const lookup = options.lookup ?? guardedLookup;
   const pdfExtractor = options.pdfExtractor ?? defaultPdfExtractor;
+  const browserFetchUrl =
+    options.browserFetchUrl !== undefined
+      ? options.browserFetchUrl
+      : options.fetchFn
+        ? null
+        : process.env.BROWSER_FETCH_URL?.trim() || null;
   let currentUrl = initialUrl;
+
+  const maybeBrowserFallback = async (
+    result: FetchedPageResult,
+  ): Promise<FetchedPageResult> => {
+    if (!browserFetchUrl) return result;
+    if (result.status === "ok" || result.source === "pdf") return result;
+    return tryBrowserFallback(
+      currentUrl.toString(),
+      result,
+      browserFetchUrl,
+      timeoutMs,
+    );
+  };
 
   const fallback = (
     status: RfpFetchStatus,
@@ -595,11 +672,13 @@ export async function fetchRfpUrl(
 
     const contentType = response.headers["content-type"]?.toLowerCase() ?? null;
     if (response.status >= 400) {
-      return fallback(
-        "failed",
-        `Source returned HTTP ${response.status}. Draft created for tracking — open the link or paste text.`,
-        response.status,
-        contentType,
+      return maybeBrowserFallback(
+        fallback(
+          "failed",
+          `Source returned HTTP ${response.status}. Draft created for tracking — open the link or paste text.`,
+          response.status,
+          contentType,
+        ),
       );
     }
 
@@ -689,7 +768,7 @@ export async function fetchRfpUrl(
         ? "Extracted text looks mostly like menus/links rather than an RFP notice — double-check the source URL."
         : null;
 
-    return {
+    return maybeBrowserFallback({
       finalUrl: currentUrl.toString(),
       status: hasUsefulText && !meta.doubtful ? "ok" : "partial",
       httpStatus: response.status,
@@ -701,7 +780,7 @@ export async function fetchRfpUrl(
       source: meta.source,
       doubtful: meta.doubtful,
       note,
-    };
+    });
   } catch (error) {
     const code = (error as { code?: string }).code;
     const message =
@@ -710,6 +789,10 @@ export async function fetchRfpUrl(
         : error instanceof Error
           ? error.message
           : "Could not fetch source URL.";
-    return fallback("failed", `${message} Draft created for tracking.`);
+    const base = fallback("failed", `${message} Draft created for tracking.`);
+    if (/private\/local|only http|blocked/i.test(message)) {
+      return base;
+    }
+    return maybeBrowserFallback(base);
   }
 }

@@ -174,6 +174,34 @@ describe("extractRfpDraftFromFetchedPage", () => {
     );
   });
 
+  it("truncates oversized titles and coerces alternate requirement field names", async () => {
+    const client: LlmClient = {
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      generateText: vi.fn(),
+      generateJson: vi.fn().mockImplementation((_req, schema) =>
+        Promise.resolve(
+          schema.parse({
+            title: "A".repeat(260),
+            requirements: [
+              { description: "Provide software maintenance and support", kind: "other" },
+              { requirement: "Submit security architecture summary" },
+            ],
+            isRfp: true,
+          }),
+        ),
+      ),
+    };
+
+    const result = await extractRfpDraftFromFetchedPage(baseFetched, { client });
+    expect(result.usedLlm).toBe(true);
+    expect(result.draft.title?.length).toBe(200);
+    expect(result.draft.requirements.map((r) => r.text)).toEqual([
+      "Provide software maintenance and support",
+      "Submit security architecture summary",
+    ]);
+  });
+
   it("aborts requirements extraction cleanly when isRfp is false", async () => {
     const client: LlmClient = {
       provider: "anthropic",

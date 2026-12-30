@@ -3,40 +3,78 @@ import { createLlmClient, type LlmClient, type LlmConfig } from "@/lib/llm";
 import { loadLlmSettingsRecord } from "@/lib/llm/settings";
 import type { FetchedPageResult } from "./url-fetcher";
 
-const extractedRequirementObjectSchema = z.object({
-  refCode: z.string().trim().max(32).optional(),
-  kind: z.enum(["eligibility", "requirement"]).default("requirement"),
-  category: z.string().trim().max(80).nullable().optional(),
-  text: z.string().trim().min(1).max(2000),
-  mandatory: z.boolean().default(false),
-});
+const truncateString = (max: number) => (value: unknown) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+};
+
+const extractedRequirementObjectSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return value;
+    }
+    const rec = value as Record<string, unknown>;
+    const altText =
+      rec.text ?? rec.description ?? rec.requirement ?? rec.criterion ?? rec.name;
+    return {
+      ...rec,
+      ...(typeof altText === "string"
+        ? { text: altText.trim().slice(0, 2000) }
+        : {}),
+      ...(rec.kind === "eligibility" || rec.kind === "requirement"
+        ? {}
+        : { kind: "requirement" }),
+      ...(typeof rec.refCode === "string"
+        ? { refCode: rec.refCode.trim().slice(0, 32) }
+        : {}),
+      ...(typeof rec.category === "string"
+        ? { category: rec.category.trim().slice(0, 80) }
+        : {}),
+      ...(typeof rec.mandatory === "boolean" ? {} : { mandatory: false }),
+    };
+  },
+  z.object({
+    refCode: z.string().trim().max(32).optional(),
+    kind: z.enum(["eligibility", "requirement"]).default("requirement"),
+    category: z.string().trim().max(80).nullable().optional(),
+    text: z.string().trim().min(1).max(2000),
+    mandatory: z.boolean().default(false),
+  }),
+);
 
 /** Tolerate fast/small models returning plain strings instead of requirement objects. */
-export const extractedRequirementSchema = z
-  .union([
-    extractedRequirementObjectSchema,
-    z
-      .string()
-      .trim()
-      .min(1)
-      .max(2000)
-      .transform((text) => ({
-        refCode: undefined,
-        kind: "requirement" as const,
-        category: null,
-        text,
-        mandatory: false,
-      })),
-  ]);
+export const extractedRequirementSchema = z.union([
+  extractedRequirementObjectSchema,
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .transform((text) => ({
+      refCode: undefined,
+      kind: "requirement" as const,
+      category: null,
+      text,
+      mandatory: false,
+    })),
+]);
 
 export const extractedRfpSchema = z.object({
-  title: z.string().trim().min(1).max(200).nullable().optional(),
-  issuer: z.string().trim().max(200).nullable().optional(),
-  region: z.string().trim().max(80).nullable().optional(),
-  dueDate: z.string().trim().max(60).nullable().optional(),
-  qaDeadline: z.string().trim().max(60).nullable().optional(),
-  summary: z.string().trim().max(1500).nullable().optional(),
-  nextAction: z.string().trim().max(300).nullable().optional(),
+  title: z
+    .preprocess(truncateString(200), z.string().trim().min(1).max(200).nullable().optional()),
+  issuer: z
+    .preprocess(truncateString(200), z.string().trim().max(200).nullable().optional()),
+  region: z
+    .preprocess(truncateString(80), z.string().trim().max(80).nullable().optional()),
+  dueDate: z
+    .preprocess(truncateString(60), z.string().trim().max(60).nullable().optional()),
+  qaDeadline: z
+    .preprocess(truncateString(60), z.string().trim().max(60).nullable().optional()),
+  summary: z
+    .preprocess(truncateString(1500), z.string().trim().max(1500).nullable().optional()),
+  nextAction: z
+    .preprocess(truncateString(300), z.string().trim().max(300).nullable().optional()),
   requirements: z.array(extractedRequirementSchema).max(40).default([]),
   isRfp: z.boolean().default(true),
 });
