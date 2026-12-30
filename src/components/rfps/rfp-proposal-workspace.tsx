@@ -126,6 +126,7 @@ export function RfpProposalWorkspace({
   const [sections, setSections] = useState<ProposalSectionRecord[]>(initialSections);
   const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
+  const [fitPanelOpen, setFitPanelOpen] = useState(false);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(
     initialSections[0]?.id ?? null,
   );
@@ -616,33 +617,118 @@ export function RfpProposalWorkspace({
         {/* Left vertical Fit Rail */}
         <aside
           aria-label="Requirement fit rail"
-          className="hidden w-[64px] shrink-0 flex-col items-center gap-3 border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 py-5 sm:flex"
+          className="hidden shrink-0 border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 sm:flex"
         >
-          <button
-            type="button"
-            onClick={() => setTab("requirements")}
-            title={`Show how you fit: ${rfp.requirementsCovered} of ${rfp.requirementsTotal} covered`}
-            className="rounded-full transition-transform hover:scale-105"
-          >
-            <FitRingLarge
-              covered={rfp.requirementsCovered}
-              total={rfp.requirementsTotal}
-            />
-          </button>
+          <div className="flex w-[64px] shrink-0 flex-col items-center gap-3 py-5">
+            <button
+              type="button"
+              onClick={() => setFitPanelOpen((prev) => !prev)}
+              aria-expanded={fitPanelOpen}
+              title={`Show how you fit: ${rfp.requirementsCovered} of ${rfp.requirementsTotal} covered`}
+              className="flex flex-col items-center gap-1 rounded-lg p-1 transition-colors hover:bg-[var(--hover)]"
+            >
+              <FitRingLarge
+                covered={rfp.requirementsCovered}
+                total={rfp.requirementsTotal}
+              />
+              <span className="text-[10px] font-medium text-[var(--muted)]">
+                Fit
+              </span>
+            </button>
 
-          <div className="flex flex-col items-center gap-2 pt-1">
-            {rfp.requirements.slice(0, 14).map((req) => (
-              <button
-                key={req.id}
-                type="button"
-                onClick={() => setTab("requirements")}
-                title={`${req.refCode} · ${MATCH_LABELS[req.matchStatus]} · ${req.text.slice(0, 90)}`}
-                className="transition-transform hover:scale-110"
-              >
-                <ReqDot status={req.matchStatus} />
-              </button>
-            ))}
+            <div className="flex flex-col items-center gap-2 pt-0.5">
+              {rfp.requirements.slice(0, 14).map((req) => (
+                <button
+                  key={req.id}
+                  type="button"
+                  onClick={() => setFitPanelOpen(true)}
+                  title={`${req.refCode} · ${MATCH_LABELS[req.matchStatus]} · ${req.text.slice(0, 90)}`}
+                  className="rounded-full transition-transform hover:scale-110"
+                >
+                  <ReqDot status={req.matchStatus} />
+                </button>
+              ))}
+            </div>
           </div>
+
+          {fitPanelOpen ? (
+            <div className="flex w-[280px] flex-col border-l border-[var(--line)] bg-[var(--bg-card)]">
+              <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+                <div>
+                  <p className="text-xs font-semibold text-[var(--ink)]">
+                    How you fit
+                  </p>
+                  <p className="text-[11px] text-[var(--muted)]">
+                    {rfp.requirementsCovered} of {rfp.requirementsTotal} covered
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFitPanelOpen(false)}
+                  className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)]"
+                  aria-label="Close fit panel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+                {rfp.requirements.length === 0 ? (
+                  <p className="p-2 text-xs text-[var(--muted)]">
+                    No requirements extracted yet. Use ··· → Re-extract from link.
+                  </p>
+                ) : (
+                  rfp.requirements.map((req) => (
+                    <div
+                      key={req.id}
+                      className="space-y-1.5 rounded-lg border border-[var(--line)] bg-[var(--bg-surface)] p-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-[var(--muted)]">
+                          <ReqDot status={req.matchStatus} />
+                          {req.refCode}
+                        </span>
+                        <span className="text-[10.5px] font-medium text-[var(--muted)]">
+                          {MATCH_LABELS[req.matchStatus]}
+                        </span>
+                      </div>
+                      <p className="leading-snug text-[var(--ink)]">{req.text}</p>
+                      {req.matchedFactCodes.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {req.matchedFactCodes.map((code) => (
+                            <code
+                              key={code}
+                              className="rounded bg-[var(--selected)] px-1 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)]"
+                            >
+                              {code}
+                            </code>
+                          ))}
+                        </div>
+                      ) : null}
+                      {req.matchNote ? (
+                        <p className="text-[11px] leading-snug text-[var(--muted)]">
+                          {req.matchNote}
+                        </p>
+                      ) : null}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="border-t border-[var(--line)] p-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFitPanelOpen(false);
+                    setTab("requirements");
+                  }}
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                >
+                  Edit all requirements
+                </button>
+              </div>
+            </div>
+          ) : null}
         </aside>
 
         {/* Scrollable document canvas */}
