@@ -311,9 +311,10 @@ export async function generateProposalDraft(
 
   const tier: RfpSize = options?.tier ?? rfp.rfpSize ?? "medium";
   const maxPages = options?.maxPages !== undefined ? options.maxPages : rfp.maxPages;
+  const recommendedPages = tier === "small" ? 5 : tier === "large" ? 80 : 20;
   const budgetNote = maxPages
-    ? `Page limit constraint: the entire proposal MUST fit within ${maxPages} pages (~${maxPages * 360} words total across all sections). Be disciplined and stay under budget.`
-    : "";
+    ? `HARD PAGE LIMIT: the entire proposal MUST fit within ${maxPages} pages (~${maxPages * 360} words total across all sections). Stay strictly under this limit.`
+    : `Recommended target length for this ${tier.toUpperCase()} RFP (no explicit page cap stated): ~${recommendedPages} pages total across sections, attachments, and RTM.`;
 
   const allFacts = listFacts({}, handle);
   let client: LlmClient | null = options?.client ?? null;

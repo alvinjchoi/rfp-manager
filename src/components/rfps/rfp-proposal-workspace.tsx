@@ -1675,8 +1675,11 @@ export function RfpProposalWorkspace({
                         ))}
                       </select>
 
-                      <label className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
-                        <span>Max pp</span>
+                      <label
+                        className="inline-flex items-center gap-1 text-xs text-[var(--muted)]"
+                        title="Explicit RFP page cap (leave blank to use tier target)"
+                      >
+                        <span>{rfp.maxPages ? "Max pp" : "Target pp"}</span>
                         <input
                           type="number"
                           min={1}
@@ -1684,8 +1687,14 @@ export function RfpProposalWorkspace({
                           value={maxPagesDraft}
                           onChange={(e) => setMaxPagesDraft(e.target.value)}
                           onBlur={() => void handleMaxPagesBlur()}
-                          placeholder="—"
-                          className="h-7 w-14 rounded-md border border-[var(--line)] bg-[var(--bg-card)] px-1.5 text-center text-xs tabular-nums text-[var(--ink)] outline-none focus:border-[var(--line-strong)]"
+                          placeholder={
+                            rfp.rfpSize === "small"
+                              ? "5"
+                              : rfp.rfpSize === "large"
+                                ? "80"
+                                : "20"
+                          }
+                          className="h-7 w-14 rounded-md border border-[var(--line)] bg-[var(--bg-card)] px-1.5 text-center text-xs tabular-nums text-[var(--ink)] outline-none placeholder:text-[var(--muted)]/80 focus:border-[var(--line-strong)]"
                         />
                       </label>
 
