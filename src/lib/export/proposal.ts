@@ -175,6 +175,24 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
     .map((block) => {
       const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
       if (lines.length === 0) return "";
+      if (
+        lines.length >= 2 &&
+        lines.every((l) => l.startsWith("|") && l.endsWith("|")) &&
+        /^\|[\s:|-]+\|$/.test(lines[1]!)
+      ) {
+        const parseCells = (row: string) =>
+          row
+            .slice(1, -1)
+            .split("|")
+            .map((cell) => cell.trim());
+        const headers = parseCells(lines[0]!);
+        const bodyRows = lines.slice(2).map(parseCells);
+        return `<table><thead><tr>${headers
+          .map((h) => `<th>${h}</th>`)
+          .join("")}</tr></thead><tbody>${bodyRows
+          .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join("")}</tr>`)
+          .join("")}</tbody></table>`;
+      }
       if (lines.every((l) => /^[-*]\s+/.test(l))) {
         return `<ul>${lines.map((l) => `<li>${l.slice(2)}</li>`).join("")}</ul>`;
       }

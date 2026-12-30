@@ -105,5 +105,16 @@ describe("proposal exporters", () => {
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).toContain('class="gap"');
+
+    const withTable: ProposalSectionRecord[] = [
+      {
+        ...sections[0]!,
+        bodyMarkdown: "| Module | Scope |\n| --- | --- |\n| A | Accounts |",
+        gapCount: 0,
+      },
+    ];
+    const tableHtml = buildPrintableProposalHtml(rfp, withTable);
+    expect(tableHtml).toContain("<table><thead><tr><th>Module</th><th>Scope</th></tr></thead>");
+    expect(tableHtml).toContain("<td>A</td><td>Accounts</td>");
   });
 });

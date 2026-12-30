@@ -208,6 +208,52 @@ function renderProposalBodyNodes(markdown: string): React.ReactNode {
   return blocks.map((block, bIdx) => {
     const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) return null;
+    if (
+      lines.length >= 2 &&
+      lines.every((l) => l.startsWith("|") && l.endsWith("|")) &&
+      /^\|[\s:|-]+\|$/.test(lines[1]!)
+    ) {
+      const parseCells = (row: string) =>
+        row
+          .slice(1, -1)
+          .split("|")
+          .map((cell) => cell.trim());
+      const headers = parseCells(lines[0]!);
+      const bodyRows = lines.slice(2).map(parseCells);
+      return (
+        <div key={bIdx} className="my-3 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[12.5px] leading-snug">
+            <thead>
+              <tr className="border-b border-stone-300 text-stone-500">
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="py-2 pr-4 font-semibold">
+                    {renderInlineTokens(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className={`py-2 pr-4 align-top ${
+                        cIdx === 0
+                          ? "font-medium whitespace-nowrap text-stone-900"
+                          : "text-stone-700"
+                      }`}
+                    >
+                      {renderInlineTokens(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
     if (lines.every((l) => /^[-*]\s+/.test(l))) {
       return (
         <ul key={bIdx} className="my-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-stone-800">
@@ -246,7 +292,7 @@ export function RfpProposalWorkspace({
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
   const [proposalView, setProposalView] = useState<"pdf" | "preview">(
-    initialSubmittedPdf ? "pdf" : "preview",
+    initialSections.length > 0 ? "preview" : initialSubmittedPdf ? "pdf" : "preview",
   );
   const [theme, setTheme] = useState<ProposalTheme>("technical");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -1247,17 +1293,17 @@ export function RfpProposalWorkspace({
                         >
                           <button
                             type="button"
-                            onClick={() => setProposalView("pdf")}
-                            className="rounded-[5px] bg-[var(--selected)] px-2.5 py-1 font-medium text-[var(--ink)]"
-                          >
-                            Submitted PDF
-                          </button>
-                          <button
-                            type="button"
                             onClick={() => setProposalView("preview")}
                             className="rounded-[5px] px-2.5 py-1 font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                           >
-                            AI Draft
+                            Proposal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProposalView("pdf")}
+                            className="rounded-[5px] bg-[var(--selected)] px-2.5 py-1 font-medium text-[var(--ink)]"
+                          >
+                            Original PDF
                           </button>
                         </div>
                       ) : null}
@@ -1427,15 +1473,39 @@ export function RfpProposalWorkspace({
                       </span>
                     </div>
 
-                    <a
-                      href={`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)]"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      PDF
-                    </a>
+                    <div className="flex items-center gap-2">
+                      {submittedPdf ? (
+                        <div
+                          role="radiogroup"
+                          aria-label="Proposal view"
+                          className="inline-flex rounded-[7px] border border-[var(--line)] bg-[var(--bg-card)] p-0.5 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setProposalView("preview")}
+                            className="rounded-[5px] bg-[var(--selected)] px-2.5 py-1 font-medium text-[var(--ink)]"
+                          >
+                            Proposal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProposalView("pdf")}
+                            className="rounded-[5px] px-2.5 py-1 font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                          >
+                            Original PDF
+                          </button>
+                        </div>
+                      ) : null}
+                      <a
+                        href={`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        PDF
+                      </a>
+                    </div>
                   </div>
 
                   {/* Direct-on-paper Dossier document editor */}
