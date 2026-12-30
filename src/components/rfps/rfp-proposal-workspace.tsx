@@ -73,29 +73,57 @@ const THEME_CONFIG: Record<
     headingFont: string;
     bodyFont: string;
     eyebrowColor: string;
+    accentBar: string;
+    ruleColor: string;
   }
 > = {
-  technical: {
-    label: "Technical theme",
-    headingColor: "text-emerald-800",
-    headingFont: "font-mono",
-    bodyFont: "font-sans",
-    eyebrowColor: "text-emerald-700",
-  },
   executive: {
-    label: "Executive theme",
-    headingColor: "text-slate-900",
-    headingFont: "font-serif",
+    label: "Government RFP",
+    headingColor: "text-[#1e3a5f]",
+    headingFont: "font-sans",
     bodyFont: "font-sans",
-    eyebrowColor: "text-slate-600",
+    eyebrowColor: "text-[#1e3a5f]",
+    accentBar: "bg-[#1e3a5f]",
+    ruleColor: "border-[#1e3a5f]",
   },
   classic: {
-    label: "Classic theme",
+    label: "Classic serif",
     headingColor: "text-stone-900",
     headingFont: "font-serif",
     bodyFont: "font-serif",
     eyebrowColor: "text-stone-600",
+    accentBar: "bg-stone-900",
+    ruleColor: "border-stone-900",
   },
+  technical: {
+    label: "Technical",
+    headingColor: "text-emerald-800",
+    headingFont: "font-mono",
+    bodyFont: "font-sans",
+    eyebrowColor: "text-emerald-700",
+    accentBar: "bg-emerald-700",
+    ruleColor: "border-emerald-800",
+  },
+};
+
+const RTM_BADGE_STYLES: Record<MatchStatus, string> = {
+  covered: "bg-emerald-50 text-emerald-800 ring-emerald-200",
+  pass: "bg-emerald-50 text-emerald-800 ring-emerald-200",
+  partial: "bg-amber-50 text-amber-800 ring-amber-200",
+  gap: "bg-rose-50 text-rose-800 ring-rose-200",
+  fail: "bg-rose-50 text-rose-800 ring-rose-200",
+  unverified: "bg-slate-100 text-slate-700 ring-slate-200",
+  unreviewed: "bg-stone-100 text-stone-600 ring-stone-200",
+};
+
+const RTM_COMPLIANCE_LABEL: Record<MatchStatus, string> = {
+  covered: "Meets",
+  pass: "Pass",
+  partial: "Partial",
+  gap: "Gap",
+  fail: "Non-compliant",
+  unverified: "Verify",
+  unreviewed: "Pending",
 };
 
 function FitRingLarge({ covered, total }: { covered: number; total: number }) {
@@ -295,7 +323,7 @@ export function RfpProposalWorkspace({
   const [proposalView, setProposalView] = useState<"pdf" | "preview">(
     initialSections.length > 0 ? "preview" : initialSubmittedPdf ? "pdf" : "preview",
   );
-  const [theme, setTheme] = useState<ProposalTheme>("technical");
+  const [theme, setTheme] = useState<ProposalTheme>("executive");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
@@ -1547,72 +1575,163 @@ export function RfpProposalWorkspace({
                     </button>
                   </div>
 
-                  {/* Direct-on-paper Dossier document editor */}
+                  {/* Direct-on-paper formal government RFP document editor */}
                   <div
-                    className={`mx-auto max-w-[780px] rounded-md border border-stone-200/80 bg-white px-10 py-11 text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_28px_rgba(0,0,0,0.05)] sm:px-14 sm:py-12 ${THEME_CONFIG[theme].bodyFont}`}
+                    className={`mx-auto max-w-[816px] overflow-hidden rounded-md border border-stone-200 bg-white text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_12px_32px_rgba(0,0,0,0.06)] ${THEME_CONFIG[theme].bodyFont}`}
                   >
-                    {/* Crisp header block with subtle hover Edit pill */}
-                    <header className="group relative -mx-4 rounded-xl bg-stone-50/70 px-4 py-4">
-                      <button
-                        type="button"
-                        onClick={() => setTab("summary")}
-                        className="absolute top-3 right-3 rounded-md bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
-                      >
-                        Edit
-                      </button>
-                      <h2
-                        className={`text-[28px] font-bold leading-tight tracking-tight text-stone-900 ${THEME_CONFIG[theme].headingFont}`}
-                      >
-                        {rfp.title}
-                      </h2>
-                      <p
-                        className={`mt-1 text-[13.5px] font-medium ${THEME_CONFIG[theme].eyebrowColor}`}
-                      >
-                        {rfp.issuer || "Prepared by Crave Up, Inc."}
-                      </p>
-                      <p className="mt-2 text-[11.5px] text-stone-500">
-                        {[
-                          rfp.region,
-                          rfp.dueDate ? `Bid due ${rfp.dueDate}` : null,
-                          rfp.qaDeadline ? `Q&A ${rfp.qaDeadline}` : null,
-                          `${rfp.requirementsCovered}/${rfp.requirementsTotal} covered`,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    </header>
+                    {/* Top accent bar */}
+                    <div className={`h-1.5 w-full ${THEME_CONFIG[theme].accentBar}`} />
 
-                    {/* Sections with Dossier dark floating inline toolbar on hover/selection */}
-                    <div className="mt-8 space-y-7">
-                      {sections
-                        .filter((s) => !s.excluded)
-                        .map((section, visibleIdx, visibleList) => {
-                          const selected = activeSection?.id === section.id;
-                          const isEditing = editingSectionId === section.id;
-                          const showDetails = detailsSectionId === section.id;
-                          const isRegen = regenSectionId === section.id;
-                          return (
-                            <section
-                              key={section.id}
-                              onClick={() => setActiveSectionId(section.id)}
-                              className="group relative"
-                            >
-                              {/* Heading with thin crisp bottom hairline */}
-                              <h3
-                                className={`border-b border-stone-900 pb-1 text-[14px] font-bold tracking-tight ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
-                              >
-                                {section.title}
-                              </h3>
+                    <div className="px-10 py-11 sm:px-14 sm:py-12">
+                      {/* Formal Cover / Form A Header Block */}
+                      <header className="group relative border-b border-stone-200 pb-8">
+                        <button
+                          type="button"
+                          onClick={() => setTab("summary")}
+                          className="absolute top-0 right-0 rounded-md bg-[#1d1c1a] px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
+                        >
+                          Edit details
+                        </button>
+                        <p
+                          className={`text-[11px] font-semibold uppercase tracking-[0.14em] ${THEME_CONFIG[theme].eyebrowColor}`}
+                        >
+                          Request for Proposal Response
+                        </p>
+                        <h2
+                          className={`mt-2.5 text-[28px] font-bold leading-[1.18] tracking-tight text-stone-900 ${THEME_CONFIG[theme].headingFont}`}
+                        >
+                          {rfp.title}
+                        </h2>
+                        <p className="mt-1.5 text-[14px] text-stone-600">
+                          Prepared for{" "}
+                          <span className="font-semibold text-stone-900">
+                            {rfp.issuer || "Issuing Agency"}
+                          </span>
+                        </p>
 
-                              {/* Floating dark pill toolbar (appears on hover or selection) */}
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                className={`absolute -top-4 right-1 z-10 inline-flex items-center gap-0.5 rounded-lg bg-[#1d1c1a] px-1.5 py-1 text-[11px] font-medium text-[#fbfaf7] shadow-lg transition-opacity ${
-                                  selected || isEditing
-                                    ? "opacity-100"
-                                    : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
-                                }`}
+                        <dl className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3 rounded-md border border-stone-200 bg-stone-50/70 px-5 py-4 text-[12px] sm:grid-cols-3">
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Submission Due
+                            </dt>
+                            <dd className="mt-0.5 font-semibold tabular-nums text-stone-900">
+                              {rfp.dueDate || "TBD"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Q&amp;A Deadline
+                            </dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-stone-800">
+                              {rfp.qaDeadline || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Region
+                            </dt>
+                            <dd className="mt-0.5 font-medium text-stone-800">
+                              {rfp.region || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Compliance Matrix
+                            </dt>
+                            <dd className="mt-0.5 font-semibold tabular-nums text-stone-900">
+                              {rfp.requirementsCovered}/{rfp.requirementsTotal} meets
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Status
+                            </dt>
+                            <dd className="mt-0.5 font-medium text-stone-800">
+                              {RFP_STAGE_META[rfp.stage].label}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
+                              Open Gaps
+                            </dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-stone-800">
+                              {readiness.totalGaps}
+                            </dd>
+                          </div>
+                        </dl>
+                      </header>
+
+                      {/* Auto-generated Table of Contents */}
+                      <nav
+                        aria-label="Table of contents"
+                        className="mt-7 border-b border-stone-200 pb-7"
+                      >
+                        <p
+                          className={`text-[11px] font-bold uppercase tracking-[0.12em] ${THEME_CONFIG[theme].eyebrowColor}`}
+                        >
+                          Table of Contents
+                        </p>
+                        <ol className="mt-3 space-y-1.5 text-[12.5px]">
+                          {sections
+                            .filter((s) => !s.excluded)
+                            .map((s, idx) => (
+                              <li
+                                key={s.id}
+                                className="flex items-baseline gap-2 text-stone-700"
                               >
+                                <span className="w-6 shrink-0 font-mono text-[11px] font-semibold text-stone-400">
+                                  {String(idx + 1).padStart(2, "0")}
+                                </span>
+                                <span className="shrink-0 font-medium text-stone-900">
+                                  {s.title}
+                                </span>
+                                <span className="flex-1 border-b border-dotted border-stone-300" />
+                                <span className="shrink-0 text-[11px] tabular-nums text-stone-400">
+                                  {s.gapCount > 0 ? `${s.gapCount} gap` : "Ready"}
+                                </span>
+                              </li>
+                            ))}
+                          {rfp.requirements.length > 0 ? (
+                            <li className="flex items-baseline gap-2 text-stone-700">
+                              <span className="w-6 shrink-0 font-mono text-[11px] font-semibold text-stone-400">
+                                A
+                              </span>
+                              <span className="shrink-0 font-medium text-stone-900">
+                                Requirements Traceability Matrix
+                              </span>
+                              <span className="flex-1 border-b border-dotted border-stone-300" />
+                              <span className="shrink-0 text-[11px] tabular-nums text-stone-400">
+                                {rfp.requirements.length} items
+                              </span>
+                            </li>
+                          ) : null}
+                        </ol>
+                      </nav>
+
+                      {/* Sections with non-overlapping floating dark inline toolbar above heading */}
+                      <div className="mt-9 space-y-10">
+                        {sections
+                          .filter((s) => !s.excluded)
+                          .map((section, visibleIdx, visibleList) => {
+                            const selected = activeSection?.id === section.id;
+                            const isEditing = editingSectionId === section.id;
+                            const showDetails = detailsSectionId === section.id;
+                            const isRegen = regenSectionId === section.id;
+                            return (
+                              <section
+                                key={section.id}
+                                onClick={() => setActiveSectionId(section.id)}
+                                className="group relative pt-1"
+                              >
+                                {/* Floating dark pill toolbar positioned cleanly ABOVE the heading */}
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={`absolute -top-8 right-0 z-10 inline-flex items-center gap-0.5 rounded-lg bg-[#1d1c1a] px-1.5 py-1 text-[11px] font-medium text-[#fbfaf7] shadow-lg transition-opacity ${
+                                    selected || isEditing
+                                      ? "opacity-100"
+                                      : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
+                                  }`}
+                                >
                                 <span
                                   className="px-1 text-stone-400"
                                   aria-hidden="true"
@@ -1701,6 +1820,13 @@ export function RfpProposalWorkspace({
                                   <ArrowDown className="h-3 w-3" />
                                 </button>
                               </div>
+
+                              {/* Heading with crisp government-style bottom rule */}
+                              <h3
+                                className={`border-b-2 pb-1.5 text-[15px] font-bold tracking-tight ${THEME_CONFIG[theme].ruleColor} ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
+                              >
+                                {section.title}
+                              </h3>
 
                               {/* Optional Details strip */}
                               {showDetails ? (
@@ -1798,40 +1924,56 @@ export function RfpProposalWorkspace({
                         })}
                     </div>
 
-                    {/* Requirements Matrix table */}
+                    {/* Requirements Traceability Matrix (RTM) */}
                     {rfp.requirements.length > 0 ? (
-                      <section className="mt-10 border-t border-stone-200 pt-6">
-                        <h3
-                          className={`text-[13.5px] font-bold tracking-tight ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
+                      <section className="mt-12 border-t border-stone-200 pt-7">
+                        <p
+                          className={`text-[10.5px] font-bold uppercase tracking-[0.12em] ${THEME_CONFIG[theme].eyebrowColor}`}
                         >
-                          Requirements Matrix
+                          Attachment A
+                        </p>
+                        <h3
+                          className={`mt-1 border-b-2 pb-1.5 text-[15px] font-bold tracking-tight ${THEME_CONFIG[theme].ruleColor} ${THEME_CONFIG[theme].headingColor} ${THEME_CONFIG[theme].headingFont}`}
+                        >
+                          Requirements Traceability Matrix
                         </h3>
-                        <table className="mt-3 w-full border-collapse text-left text-[11.5px]">
+                        <table className="mt-4 w-full border-collapse text-left text-[12px]">
                           <thead>
-                            <tr className="border-b border-stone-300 text-stone-500">
-                              <th className="py-1.5 pr-3 font-semibold">Ref</th>
-                              <th className="py-1.5 pr-3 font-semibold">
-                                Requirement
-                              </th>
-                              <th className="py-1.5 pr-3 font-semibold">
-                                Status
-                              </th>
-                              <th className="py-1.5 font-semibold">Evidence</th>
+                            <tr className="border-b border-stone-300 bg-stone-50 text-[10.5px] font-semibold uppercase tracking-wide text-stone-600">
+                              <th className="px-2.5 py-2">Ref</th>
+                              <th className="px-2.5 py-2">Req</th>
+                              <th className="px-2.5 py-2">Requirement</th>
+                              <th className="px-2.5 py-2">Compliance</th>
+                              <th className="px-2.5 py-2">Evidence</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-stone-100">
                             {rfp.requirements.map((req) => (
                               <tr key={req.id}>
-                                <td className="py-2 pr-3 font-mono text-[10.5px] text-stone-500">
+                                <td className="px-2.5 py-2.5 align-top font-mono text-[10.5px] font-semibold whitespace-nowrap text-stone-600">
                                   {req.refCode}
                                 </td>
-                                <td className="py-2 pr-3 text-stone-800">
-                                  {req.text}
+                                <td className="px-2.5 py-2.5 align-top text-[11px] whitespace-nowrap text-stone-500">
+                                  {req.mandatory ? "Mandatory" : "Optional"}
                                 </td>
-                                <td className="py-2 pr-3 whitespace-nowrap text-stone-600">
-                                  {MATCH_LABELS[req.matchStatus]}
+                                <td className="px-2.5 py-2.5 align-top text-stone-800">
+                                  <p className="font-medium text-stone-900">
+                                    {req.text}
+                                  </p>
+                                  {req.matchNote ? (
+                                    <p className="mt-0.5 text-[11px] leading-snug text-stone-500">
+                                      {req.matchNote}
+                                    </p>
+                                  ) : null}
                                 </td>
-                                <td className="py-2 font-mono text-[10.5px] text-stone-500">
+                                <td className="px-2.5 py-2.5 align-top whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex rounded px-2 py-0.5 text-[10.5px] font-semibold ring-1 ring-inset ${RTM_BADGE_STYLES[req.matchStatus]}`}
+                                  >
+                                    {RTM_COMPLIANCE_LABEL[req.matchStatus]}
+                                  </span>
+                                </td>
+                                <td className="px-2.5 py-2.5 align-top font-mono text-[10.5px] text-stone-500">
                                   {req.matchedFactCodes.join(", ") || "—"}
                                 </td>
                               </tr>
@@ -1840,6 +1982,7 @@ export function RfpProposalWorkspace({
                         </table>
                       </section>
                     ) : null}
+                    </div>
                   </div>
                 </div>
               )

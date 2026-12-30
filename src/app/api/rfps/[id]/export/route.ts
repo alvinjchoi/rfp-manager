@@ -73,7 +73,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       const autoPrint = request.nextUrl.searchParams.get("print") === "1";
       const rawTheme = request.nextUrl.searchParams.get("theme");
       const theme: ProposalTheme =
-        rawTheme === "executive" || rawTheme === "classic" ? rawTheme : "technical";
+        rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
       const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme);
       return new NextResponse(html, {
         status: 200,
@@ -87,7 +87,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       const rawTheme = request.nextUrl.searchParams.get("theme");
       const download = request.nextUrl.searchParams.get("download") === "1";
       const theme: ProposalTheme =
-        rawTheme === "executive" || rawTheme === "classic" ? rawTheme : "technical";
+        rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
       const html = buildPrintableProposalHtml(rfp, sections, false, theme)
         .replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
       const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();

@@ -169,6 +169,101 @@ export async function generateProposalDraft(
     ),
   );
 
+  // Standard formal government/enterprise RFP sections (Executive Summary + 3 core volumes + per-requirement RTM responses)
+  const coreSections: Array<{
+    title: string;
+    instruction: string;
+    categories: FactRecord["category"][];
+    fallback: string;
+  }> = [
+    {
+      title: "Section 1 · Corporate Overview & Qualifications",
+      instruction:
+        "Write a formal Corporate Overview covering company history, relevant past performance/case studies, team qualifications, and verified compliance posture. Cite every factual claim with [CODE] and mark missing credentials/references with [GAP: ...].",
+      categories: ["company_overview", "case_study", "team_bio", "certification", "security"],
+      fallback:
+        allFacts.some((f) =>
+          ["company_overview", "case_study", "team_bio"].includes(f.category),
+        )
+          ? allFacts
+              .filter((f) =>
+                ["company_overview", "case_study", "team_bio", "certification"].includes(
+                  f.category,
+                ),
+              )
+              .slice(0, 6)
+              .map(
+                (f) =>
+                  `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim().slice(0, 260)} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+              )
+              .join("\n")
+          : "[GAP: Add verified company overview, case studies, and key personnel facts in Master Profile.]",
+    },
+    {
+      title: "Section 2 · Technical Approach & Solution Architecture",
+      instruction:
+        "Write a formal Technical Approach covering architecture, system integrations, security/data governance, reporting, and scalability strictly grounded in the provided facts. Mark unsupported requirements with [GAP: ...].",
+      categories: ["capability", "security", "boilerplate"],
+      fallback:
+        allFacts.some((f) =>
+          ["capability", "security", "boilerplate"].includes(f.category),
+        )
+          ? allFacts
+              .filter((f) =>
+                ["capability", "security", "boilerplate"].includes(f.category),
+              )
+              .slice(0, 6)
+              .map(
+                (f) =>
+                  `- **${f.title}:** ${f.content.replace(/\s+/g, " ").trim().slice(0, 260)} [${f.code}]${f.verified ? "" : " [GAP: Verify unverified fact]"}`,
+              )
+              .join("\n")
+          : "[GAP: Document technical architecture, integrations, and security posture.]",
+    },
+    {
+      title: "Section 3 · Implementation Plan & Operations",
+      instruction:
+        "Write a concise phased Implementation Plan (Planning & Discovery, Design/Build/Integration, Testing & Pilot, Post-Implementation Support & O&M) tailored to this RFP. Cite verified delivery capabilities and flag unconfirmed timelines/SLAs/pricing with [GAP: ...].",
+      categories: ["capability", "pricing", "boilerplate"],
+      fallback:
+        "Delivery follows four gated phases: (1) Planning & Discovery, (2) Build & Integration, (3) Testing & Pilot Acceptance, and (4) Launch, Handover & Operations. [GAP: Confirm staffing plan, milestone dates, SLA targets, and commercial pricing schedule.]",
+    },
+  ];
+
+  for (let sIdx = 0; sIdx < coreSections.length; sIdx += 1) {
+    const spec = coreSections[sIdx]!;
+    const relevantFacts = allFacts.filter((f) => spec.categories.includes(f.category));
+    let body = spec.fallback;
+    if (client && relevantFacts.length > 0) {
+      try {
+        body = await generateWithLlm(
+          client,
+          spec.instruction,
+          `RFP: ${rfp.title}\nIssuer: ${rfp.issuer ?? "Unknown"}\nDue date: ${rfp.dueDate ?? "Unknown"}\nSummary: ${rfp.summary ?? "None"}\nRequirements:\n${rfp.requirements.map((r) => `- ${r.refCode}: ${r.text}`).join("\n") || "(none)"}\n\nFacts:\n${formatFactBlock(relevantFacts.slice(0, 25))}`,
+        );
+        usedLlm = true;
+      } catch (error) {
+        if (!warning && error instanceof Error) {
+          warning = `Some sections used grounded templates (${error.message})`;
+        }
+      }
+    }
+
+    saved.push(
+      createOrReplaceSection(
+        {
+          rfpId,
+          requirementId: null,
+          kind: "section",
+          title: spec.title,
+          bodyMarkdown: body.trim(),
+          sortOrder: sIdx + 1,
+        },
+        handle,
+      ),
+    );
+  }
+
   // 2. Per-requirement matrix responses
   const factByCode = new Map(
     allFacts.map((fact) => [fact.code.toUpperCase(), fact]),
@@ -204,7 +299,7 @@ export async function generateProposalDraft(
           kind: "requirement_answer",
           title: `${req.refCode}: ${req.text.slice(0, 80)}`,
           bodyMarkdown: body.trim(),
-          sortOrder: i + 1,
+          sortOrder: coreSections.length + 1 + i,
         },
         handle,
       ),

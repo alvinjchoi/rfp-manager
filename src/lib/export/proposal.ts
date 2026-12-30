@@ -204,33 +204,65 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
 export type ProposalTheme = "technical" | "executive" | "classic";
 
 const THEME_ACCENT: Record<ProposalTheme, { color: string; font: string; headingFont: string }> = {
-  technical: {
-    color: "#0f766e",
-    font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    headingFont: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  },
   executive: {
     color: "#1e3a5f",
     font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    headingFont: 'Georgia, "Times New Roman", serif',
+    headingFont: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
   },
   classic: {
     color: "#1d1c1a",
     font: 'Georgia, "Times New Roman", serif',
     headingFont: 'Georgia, "Times New Roman", serif',
   },
+  technical: {
+    color: "#0f766e",
+    font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    headingFont: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  },
+};
+
+const COMPLIANCE_LABEL: Record<string, string> = {
+  covered: "Meets",
+  pass: "Pass",
+  partial: "Partial",
+  gap: "Gap",
+  fail: "Non-compliant",
+  unverified: "Verify",
+  unreviewed: "Pending",
 };
 
 export function buildPrintableProposalHtml(
   rfp: RfpDetail,
   sections: ProposalSectionRecord[],
   autoPrint = false,
-  theme: ProposalTheme = "technical",
+  theme: ProposalTheme = "executive",
 ): string {
-  const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.technical;
+  const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.executive;
   const readiness = getExportReadiness(sections);
-  const sectionsHtml = sections
-    .filter((section) => !section.excluded)
+  const included = sections.filter((section) => !section.excluded);
+
+  const tocHtml =
+    included.length > 0 || rfp.requirements.length > 0
+      ? `
+      <nav class="toc">
+        <div class="toc-label">Table of Contents</div>
+        <ol>
+          ${included
+            .map(
+              (s, idx) =>
+                `<li><span class="toc-num">${String(idx + 1).padStart(2, "0")}</span><span class="toc-title">${escapeHtml(s.title)}</span><span class="toc-dots"></span><span class="toc-meta">${s.gapCount > 0 ? `${s.gapCount} gap` : "Ready"}</span></li>`,
+            )
+            .join("\n")}
+          ${
+            rfp.requirements.length > 0
+              ? `<li><span class="toc-num">A</span><span class="toc-title">Requirements Traceability Matrix</span><span class="toc-dots"></span><span class="toc-meta">${rfp.requirements.length} items</span></li>`
+              : ""
+          }
+        </ol>
+      </nav>`
+      : "";
+
+  const sectionsHtml = included
     .map(
       (section) => `
       <section class="proposal-section">
@@ -250,19 +282,20 @@ export function buildPrintableProposalHtml(
   const matrixHtml =
     rfp.requirements.length > 0
       ? `
-      <section class="proposal-section">
-        <h2>Requirements Matrix</h2>
+      <section class="proposal-section matrix-section">
+        <div class="eyebrow">Attachment A</div>
+        <h2>Requirements Traceability Matrix</h2>
         <table>
-          <thead><tr><th>Ref</th><th>Mandatory</th><th>Requirement</th><th>Status</th><th>Facts</th></tr></thead>
+          <thead><tr><th>Ref</th><th>Req</th><th>Requirement &amp; Rationale</th><th>Compliance</th><th>Facts</th></tr></thead>
           <tbody>
             ${rfp.requirements
               .map(
                 (req) => `<tr>
-                  <td><code>${escapeHtml(req.refCode)}</code></td>
-                  <td>${req.mandatory ? "Yes" : "No"}</td>
-                  <td>${escapeHtml(req.text)}</td>
-                  <td>${escapeHtml(req.matchStatus)}</td>
-                  <td>${escapeHtml(req.matchedFactCodes.join(", "))}</td>
+                  <td class="nowrap"><code>${escapeHtml(req.refCode)}</code></td>
+                  <td class="nowrap">${req.mandatory ? "Mandatory" : "Optional"}</td>
+                  <td><strong>${escapeHtml(req.text)}</strong>${req.matchNote ? `<div class="note">${escapeHtml(req.matchNote)}</div>` : ""}</td>
+                  <td class="nowrap"><span class="pill pill-${escapeHtml(req.matchStatus)}">${escapeHtml(COMPLIANCE_LABEL[req.matchStatus] ?? req.matchStatus)}</span></td>
+                  <td class="nowrap"><code>${escapeHtml(req.matchedFactCodes.join(", ") || "—")}</code></td>
                 </tr>`,
               )
               .join("\n")}
@@ -275,50 +308,84 @@ export function buildPrintableProposalHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(rfp.title)} — Proposal Draft</title>
+  <title>${escapeHtml(rfp.title)} — Proposal Response</title>
   <style>
-    @page { margin: 0.65in; }
+    @page {
+      size: letter;
+      margin: 0.72in 0.7in 0.75in;
+      @top-left { content: "${escapeHtml(rfp.title).replace(/"/g, "'")}"; font-size: 8.5px; color: #64748b; }
+      @top-right { content: "${escapeHtml(rfp.issuer ?? "RFP Response").replace(/"/g, "'")}"; font-size: 8.5px; color: #64748b; }
+      @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5px; color: #64748b; }
+    }
+    @page :first {
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-right { content: none; }
+    }
     * { box-sizing: border-box; }
-    body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.55; max-width: 780px; margin: 0 auto; padding: 28px 24px; font-size: 12.5px; }
-    .doc-header { border-bottom: 1.5px solid #1d1c1a; padding-bottom: 14px; margin-bottom: 22px; }
-    .eyebrow { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: ${palette.color}; font-weight: 600; margin-bottom: 6px; }
-    h1 { font-family: ${palette.headingFont}; font-size: 25px; margin: 0 0 6px; line-height: 1.2; font-weight: 700; }
-    h2 { font-family: ${palette.headingFont}; font-size: 13.5px; font-weight: 700; color: ${palette.color}; margin: 22px 0 8px; border-bottom: 1px solid #1d1c1a; padding-bottom: 4px; page-break-after: avoid; }
-    p { margin: 0 0 9px; }
+    body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.55; max-width: 780px; margin: 0 auto; padding: 20px 24px; font-size: 11.5px; }
+    .cover { border-top: 6px solid ${palette.color}; padding-top: 48px; margin-bottom: 24px; page-break-after: always; }
+    .eyebrow { font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: ${palette.color}; font-weight: 700; margin-bottom: 8px; }
+    h1 { font-family: ${palette.headingFont}; font-size: 30px; margin: 0 0 10px; line-height: 1.18; font-weight: 700; color: #0f172a; }
+    .subtitle { font-size: 14px; color: #475569; margin-bottom: 32px; }
+    .cover-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 18px 20px; }
+    .cover-item dt { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin: 0 0 3px; }
+    .cover-item dd { font-size: 12px; font-weight: 600; color: #0f172a; margin: 0; }
+    .toc { margin: 8px 0 26px; padding-bottom: 18px; border-bottom: 1px solid #e2e8f0; }
+    .toc-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: ${palette.color}; margin-bottom: 10px; }
+    .toc ol { list-style: none; padding: 0; margin: 0; }
+    .toc li { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 11px; }
+    .toc-num { width: 22px; font-family: ui-monospace, monospace; font-size: 10px; color: #64748b; font-weight: 600; }
+    .toc-title { font-weight: 600; color: #0f172a; }
+    .toc-dots { flex: 1; border-bottom: 1px dotted #cbd5e1; }
+    .toc-meta { font-size: 10px; color: #64748b; }
+    h2 { font-family: ${palette.headingFont}; font-size: 14px; font-weight: 700; color: ${palette.color}; margin: 22px 0 10px; border-bottom: 2px solid ${palette.color}; padding-bottom: 4px; page-break-after: avoid; }
+    p { margin: 0 0 8px; }
     ul { margin: 5px 0 9px; padding-left: 18px; }
     li { margin-bottom: 4px; }
-    .meta { font-size: 11.5px; color: #69655d; }
-    .warning { font-size: 11.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin-bottom: 18px; }
-    .proposal-section { page-break-inside: avoid; }
+    .warning { font-size: 10.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
+    .proposal-section { margin-bottom: 18px; }
+    .matrix-section { page-break-before: always; }
     code.cite { font-family: ui-monospace, monospace; font-size: 0.8em; color: #64748b; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
     span.gap { font-size: 0.85em; font-weight: 600; background: #fef2f2; color: #991b1b; padding: 1px 5px; border-radius: 3px; }
-    .sources { font-size: 10px; color: #69655d; margin-top: 6px; }
-    .sources code { font-family: ui-monospace, monospace; background: #f4f2ec; padding: 1px 4px; border-radius: 3px; }
-    table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
-    th, td { border: 1px solid rgba(29,28,26,0.14); padding: 6px 8px; text-align: left; vertical-align: top; }
-    th { background: #f4f2ec; font-weight: 600; }
+    .sources { font-size: 9.5px; color: #64748b; margin-top: 6px; }
+    .sources code { font-family: ui-monospace, monospace; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; margin-top: 8px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; color: #334155; font-weight: 700; text-transform: uppercase; font-size: 8.5px; letter-spacing: 0.04em; }
+    td.nowrap { white-space: nowrap; }
+    .note { margin-top: 2px; font-size: 9.2px; color: #475569; font-weight: 400; }
+    .pill { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 9px; font-weight: 700; }
+    .pill-covered, .pill-pass { background: #ecfdf5; color: #065f46; }
+    .pill-partial { background: #fffbeb; color: #92400e; }
+    .pill-gap, .pill-fail { background: #fef2f2; color: #991b1b; }
+    .pill-unverified, .pill-unreviewed { background: #f1f5f9; color: #334155; }
     @media print { body { padding: 0; } .no-print { display: none; } }
     .no-print { margin-bottom: 18px; }
-    .no-print button { background: #222; color: #fbfaf7; border: 0; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+    .no-print button { background: ${palette.color}; color: #ffffff; border: 0; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
   </style>
 </head>
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
-  <div class="doc-header">
-    <div class="eyebrow">Tailored Proposal</div>
+  <div class="cover">
+    <div class="eyebrow">Request for Proposal Response</div>
     <h1>${escapeHtml(rfp.title)}</h1>
-    <div class="meta">
-      ${escapeHtml(rfp.issuer ?? "Issuer TBD")} ·
-      ${escapeHtml(rfp.region ?? "—")} ·
-      Bid due ${escapeHtml(rfp.dueDate ?? "TBD")} ·
-      Coverage ${rfp.requirementsCovered}/${rfp.requirementsTotal}
-    </div>
+    <div class="subtitle">Prepared for <strong>${escapeHtml(rfp.issuer ?? "Issuing Agency")}</strong></div>
+    <dl class="cover-grid">
+      <div class="cover-item"><dt>Submission Due</dt><dd>${escapeHtml(rfp.dueDate ?? "TBD")}</dd></div>
+      <div class="cover-item"><dt>Q&amp;A Deadline</dt><dd>${escapeHtml(rfp.qaDeadline ?? "—")}</dd></div>
+      <div class="cover-item"><dt>Region</dt><dd>${escapeHtml(rfp.region ?? "—")}</dd></div>
+      <div class="cover-item"><dt>Compliance Coverage</dt><dd>${rfp.requirementsCovered}/${rfp.requirementsTotal} meets</dd></div>
+      <div class="cover-item"><dt>Open Gaps</dt><dd>${readiness.totalGaps}</dd></div>
+      <div class="cover-item"><dt>Prepared Date</dt><dd>${new Date().toISOString().slice(0, 10)}</dd></div>
+    </dl>
   </div>
   ${
     !readiness.ready
       ? `<div class="warning"><strong>Pre-export review needed:</strong> ${readiness.totalGaps} unresolved [GAP] marker(s)${readiness.unknownCitations.length > 0 ? `, unknown citations: ${escapeHtml(readiness.unknownCitations.join(", "))}` : ""}.</div>`
       : ""
   }
+  ${tocHtml}
   ${sectionsHtml || "<p><em>No drafted sections yet.</em></p>"}
   ${matrixHtml}
   ${autoPrint ? "<script>window.addEventListener('load', () => window.print());</script>" : ""}

@@ -98,7 +98,17 @@ export function createOrReplaceSection(
             ),
           )
           .get()
-      : undefined;
+      : handle.db
+          .select()
+          .from(proposalSections)
+          .where(
+            and(
+              eq(proposalSections.rfpId, input.rfpId),
+              eq(proposalSections.kind, input.kind),
+              eq(proposalSections.title, input.title),
+            ),
+          )
+          .get();
 
   const id = existing?.id ?? `sec_${crypto.randomUUID()}`;
   if (existing) {
