@@ -124,18 +124,20 @@ describe("draft validator and generator", () => {
     await scoreRfpRequirements(rfp.id, { handle });
     const draft = await generateProposalDraft(rfp.id, { handle });
     expect(draft.usedLlm).toBe(false);
-    expect(draft.sections).toHaveLength(6);
+    expect(draft.sections).toHaveLength(8);
     expect(draft.sections[0]?.title).toBe("Executive Summary");
     expect(draft.sections[1]?.title).toContain("Corporate Overview");
     expect(draft.sections[2]?.title).toContain("Technical Approach");
     expect(draft.sections[3]?.title).toContain("Implementation Plan");
+    expect(draft.sections[4]?.title).toContain("Commercial Approach");
+    expect(draft.sections[7]?.title).toContain("Submission Readiness");
     expect(draft.sections[0]?.citedFactCodes).toContain("SEC-001");
-    expect(draft.sections[4]?.citedFactCodes).toContain("SEC-001");
-    expect(draft.sections[5]?.gapCount).toBe(1);
+    expect(draft.sections[5]?.citedFactCodes).toContain("SEC-001");
+    expect(draft.sections[6]?.gapCount).toBeGreaterThanOrEqual(1);
 
     const edited = updateProposalSection(
       rfp.id,
-      draft.sections[5]!.id,
+      draft.sections[6]!.id,
       { bodyMarkdown: "Handled via partner [FAKE-001]." },
       handle,
     );

@@ -152,12 +152,7 @@ function escapeHtml(raw: string): string {
 }
 
 function renderSimpleMarkdownToHtml(markdown: string): string {
-  const cleaned = markdown
-    .split("\n")
-    .filter((line) => !/^#{1,4}\s+/.test(line.trim()))
-    .join("\n")
-    .trim();
-  const escaped = escapeHtml(cleaned);
+  const escaped = escapeHtml(markdown.trim());
   const withHighlights = escaped
     .replace(
       /\[GAP(?::\s*([^\]]*))?\]/gi,
@@ -175,6 +170,10 @@ function renderSimpleMarkdownToHtml(markdown: string): string {
     .map((block) => {
       const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
       if (lines.length === 0) return "";
+      if (lines.length === 1 && /^#{2,4}\s+/.test(lines[0]!)) {
+        const text = lines[0]!.replace(/^#{2,4}\s+/, "");
+        return `<h3>${text}</h3>`;
+      }
       if (
         lines.length >= 2 &&
         lines.every((l) => l.startsWith("|") && l.endsWith("|")) &&
@@ -286,7 +285,7 @@ export function buildPrintableProposalHtml(
         <div class="eyebrow">Attachment A</div>
         <h2>Requirements Traceability Matrix</h2>
         <table>
-          <thead><tr><th>Ref</th><th>Req</th><th>Requirement &amp; Rationale</th><th>Compliance</th><th>Facts</th></tr></thead>
+          <thead><tr><th>Ref</th><th>Req</th><th>Requirement &amp; Rationale</th><th>Compliance</th><th>Method</th><th>Facts</th></tr></thead>
           <tbody>
             ${rfp.requirements
               .map(
@@ -295,6 +294,7 @@ export function buildPrintableProposalHtml(
                   <td class="nowrap">${req.mandatory ? "Mandatory" : "Optional"}</td>
                   <td><strong>${escapeHtml(req.text)}</strong>${req.matchNote ? `<div class="note">${escapeHtml(req.matchNote)}</div>` : ""}</td>
                   <td class="nowrap"><span class="pill pill-${escapeHtml(req.matchStatus)}">${escapeHtml(COMPLIANCE_LABEL[req.matchStatus] ?? req.matchStatus)}</span></td>
+                  <td class="nowrap">${req.matchStatus === "covered" || req.matchStatus === "pass" ? "Core" : req.matchStatus === "partial" ? "Custom" : req.matchStatus === "unverified" ? "Verify" : "TBD"}</td>
                   <td class="nowrap"><code>${escapeHtml(req.matchedFactCodes.join(", ") || "—")}</code></td>
                 </tr>`,
               )
@@ -340,6 +340,7 @@ export function buildPrintableProposalHtml(
     .toc-dots { flex: 1; border-bottom: 1px dotted #cbd5e1; }
     .toc-meta { font-size: 10px; color: #64748b; }
     h2 { font-family: ${palette.headingFont}; font-size: 14px; font-weight: 700; color: ${palette.color}; margin: 22px 0 10px; border-bottom: 2px solid ${palette.color}; padding-bottom: 4px; page-break-after: avoid; }
+    h3 { font-family: ${palette.headingFont}; font-size: 11.8px; font-weight: 700; color: #0f172a; margin: 14px 0 5px; page-break-after: avoid; }
     p { margin: 0 0 8px; }
     ul { margin: 5px 0 9px; padding-left: 18px; }
     li { margin-bottom: 4px; }

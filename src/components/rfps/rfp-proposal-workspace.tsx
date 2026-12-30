@@ -225,17 +225,27 @@ function renderInlineTokens(text: string): React.ReactNode[] {
 }
 
 function renderProposalBodyNodes(markdown: string): React.ReactNode {
-  const cleaned = markdown
-    .split("\n")
-    .filter((line) => !/^#{1,4}\s+/.test(line.trim()))
-    .join("\n")
-    .trim();
+  const cleaned = markdown.trim();
   if (!cleaned) return null;
 
   const blocks = cleaned.split(/\n{2,}/);
   return blocks.map((block, bIdx) => {
     const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) return null;
+    if (lines.length === 1 && /^#{2,4}\s+/.test(lines[0]!)) {
+      const level = lines[0]!.match(/^#+/)![0].length;
+      const text = lines[0]!.replace(/^#{2,4}\s+/, "");
+      return (
+        <h4
+          key={bIdx}
+          className={`font-semibold text-stone-900 ${
+            level <= 3 ? "mt-5 mb-1.5 text-[13.5px]" : "mt-3.5 mb-1 text-[12.5px]"
+          }`}
+        >
+          {renderInlineTokens(text)}
+        </h4>
+      );
+    }
     if (
       lines.length >= 2 &&
       lines.every((l) => l.startsWith("|") && l.endsWith("|")) &&
@@ -1944,6 +1954,7 @@ export function RfpProposalWorkspace({
                               <th className="px-2.5 py-2">Req</th>
                               <th className="px-2.5 py-2">Requirement</th>
                               <th className="px-2.5 py-2">Compliance</th>
+                              <th className="px-2.5 py-2">Method</th>
                               <th className="px-2.5 py-2">Evidence</th>
                             </tr>
                           </thead>
@@ -1972,6 +1983,16 @@ export function RfpProposalWorkspace({
                                   >
                                     {RTM_COMPLIANCE_LABEL[req.matchStatus]}
                                   </span>
+                                </td>
+                                <td className="px-2.5 py-2.5 align-top text-[11px] whitespace-nowrap text-stone-600">
+                                  {req.matchStatus === "covered" ||
+                                  req.matchStatus === "pass"
+                                    ? "Core"
+                                    : req.matchStatus === "partial"
+                                      ? "Custom"
+                                      : req.matchStatus === "unverified"
+                                        ? "Verify"
+                                        : "TBD"}
                                 </td>
                                 <td className="px-2.5 py-2.5 align-top font-mono text-[10.5px] text-stone-500">
                                   {req.matchedFactCodes.join(", ") || "—"}
