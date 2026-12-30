@@ -328,6 +328,7 @@ export function RfpProposalWorkspace({
     initialSubmittedPdf,
   );
   const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [uploadingSourceDoc, setUploadingSourceDoc] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
   const [proposalView, setProposalView] = useState<"pdf" | "preview">(
@@ -346,6 +347,7 @@ export function RfpProposalWorkspace({
     restoreVisibility?: boolean;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceDocInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
   const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
@@ -699,14 +701,56 @@ export function RfpProposalWorkspace({
     }
   }
 
+  async function handleUploadSourceDoc(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSourceDoc(true);
+    setBanner({
+      tone: "ok",
+      text: `Parsing "${file.name}" and extracting all requirements…`,
+    });
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("replace", "1");
+      const res = await fetch(`/api/rfps/${rfp.id}/source-document`, {
+        method: "POST",
+        body: form,
+      });
+      const data = (await res.json()) as {
+        rfp?: RfpDetail;
+        parsed?: { chars: number; pageCount: number | null; chunksProcessed: number };
+        addedCount?: number;
+        warning?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !data.rfp) {
+        throw new Error(data.error ?? "Failed to parse source document");
+      }
+      setRfp(data.rfp);
+      setBanner({
+        tone: data.warning ? "warn" : "ok",
+        text: `Imported ${data.addedCount ?? 0} requirement(s) from ${file.name} (${data.parsed?.chars.toLocaleString() ?? 0} chars, ${data.parsed?.chunksProcessed ?? 1} chunk(s)).${data.warning ? ` Note: ${data.warning}` : ""}`,
+      });
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Source upload failed",
+      });
+    } finally {
+      setUploadingSourceDoc(false);
+      if (sourceDocInputRef.current) sourceDocInputRef.current.value = "";
+    }
+  }
+
   async function handleDownloadPdf() {
     if (downloadingPdf) return;
     setDownloadingPdf(true);
     setBanner({
       tone: "ok",
-      text: "Rendering your PDF on the server. It'll download in a moment.",
+      text: "Rendering your PDF package on the server (including auto-merged attachments). It'll download in a moment.",
     });
-    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1`;
+    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1&includeAttachments=1`;
     try {
       const res = await fetch(url);
       if (!res.ok) {
@@ -2102,11 +2146,37 @@ export function RfpProposalWorkspace({
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-                  <span className="rounded bg-[var(--selected)] px-2 py-0.5 font-medium text-[var(--ink)]">
-                    {rfp.fetchStatus}
-                  </span>
-                  {rfp.fetchNote ? <span>{rfp.fetchNote}</span> : null}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-[var(--selected)] px-2 py-0.5 font-medium text-[var(--ink)]">
+                      {rfp.fetchStatus}
+                    </span>
+                    {rfp.fetchNote ? <span>{rfp.fetchNote}</span> : null}
+                  </div>
+                  <div>
+                    <input
+                      ref={sourceDocInputRef}
+                      type="file"
+                      accept=".pdf,.docx,.xlsx,.csv,.txt,.md,application/pdf"
+                      className="hidden"
+                      onChange={(e) => void handleUploadSourceDoc(e)}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingSourceDoc}
+                      onClick={() => sourceDocInputRef.current?.click()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)] disabled:opacity-60"
+                    >
+                      {uploadingSourceDoc ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      {uploadingSourceDoc
+                        ? "Parsing RFP…"
+                        : "Upload RFP PDF / DOCX / XLSX"}
+                    </button>
+                  </div>
                 </div>
                 {submittedPdf ? (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--line)] bg-[var(--bg-surface)] px-4 py-3">

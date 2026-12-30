@@ -1,5 +1,7 @@
+import { AttachmentsLibrary } from "@/components/profile/attachments-library";
 import { FactsWorkspace } from "@/components/profile/facts-workspace";
 import { FACT_CATEGORIES, type FactCategory } from "@/db/schema";
+import { listLibraryAttachments } from "@/lib/attachments/repository";
 import { getFactStats, listFacts } from "@/lib/facts/repository";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +25,7 @@ export default async function ProfilePage({
     initialCategory === "all" ? {} : { category: initialCategory },
   );
   const stats = getFactStats();
+  const attachments = listLibraryAttachments();
 
   return (
     <div className="max-w-5xl">
@@ -32,6 +35,7 @@ export default async function ProfilePage({
         initialStats={stats}
         initialCategory={initialCategory}
       />
+      <AttachmentsLibrary initialAttachments={attachments} />
     </div>
   );
 }

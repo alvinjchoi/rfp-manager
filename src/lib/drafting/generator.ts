@@ -179,13 +179,16 @@ async function generateWithLlm(
   userContent: string,
   maxTokens = 3200,
 ): Promise<string> {
-  return client.generateText({
-    temperature: 0.2,
-    maxTokens,
-    messages: [
-      {
-        role: "system",
-        content: `You are a senior government/enterprise RFP proposal writer producing evaluator-ready, full-length submission volumes (comparable to winning state/federal procurement proposals, NOT one-page summaries).
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await client.generateText({
+        temperature: 0.2,
+        maxTokens,
+        messages: [
+          {
+            role: "system",
+            content: `You are a senior government/enterprise RFP proposal writer producing evaluator-ready, full-length submission volumes (comparable to winning state/federal procurement proposals, NOT one-page summaries).
 Rules:
 - Write substantive, concrete, structured prose with Markdown ### / #### subsections and Markdown tables wherever they improve scannability and evaluator scoring.
 - Cite the exact fact code in square brackets (e.g. [SEC-001]) on EVERY factual claim drawn from the Master Profile.
@@ -193,10 +196,21 @@ Rules:
 - Whenever a solicitation detail, artifact, metric, or capability lacks verified proof, insert an explicit [GAP: concise actionable item] marker so proposal leads can close it honestly before submission.
 - Use formal, authoritative third-person/we proposal voice with zero meta-commentary or preamble.
 ${instructions}`,
-      },
-      { role: "user", content: userContent },
-    ],
-  });
+          },
+          { role: "user", content: userContent },
+        ],
+      });
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (attempt < 2 && /503|429|UNAVAILABLE|timeout|rate/i.test(msg)) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("LLM generation failed");
 }
 
 function buildAttachmentChecklistMarkdown(
@@ -491,48 +505,54 @@ export async function generateProposalDraft(
     );
   }
 
-  // 3. Detailed per-requirement RTM responses (matching government traceability matrices)
+  // 3. Detailed per-requirement RTM responses in bounded parallel batches (concurrency 3)
   const factByCode = new Map(
     allFacts.map((fact) => [fact.code.toUpperCase(), fact]),
   );
 
-  for (let i = 0; i < rfp.requirements.length; i += 1) {
-    const req = rfp.requirements[i]!;
-    const relevantFacts = req.matchedFactCodes
-      .map((code) => factByCode.get(code.toUpperCase()))
-      .filter((fact): fact is FactRecord => Boolean(fact));
+  const reqResults = new Array<ProposalSectionRecord>(rfp.requirements.length);
+  const BATCH_SIZE = 3;
+  for (let start = 0; start < rfp.requirements.length; start += BATCH_SIZE) {
+    const slice = rfp.requirements.slice(start, start + BATCH_SIZE);
+    await Promise.all(
+      slice.map(async (req, offset) => {
+        const i = start + offset;
+        const relevantFacts = req.matchedFactCodes
+          .map((code) => factByCode.get(code.toUpperCase()))
+          .filter((fact): fact is FactRecord => Boolean(fact));
 
-    let body = buildFallbackRequirementAnswer(req, allFacts);
-    if (client && relevantFacts.length > 0) {
-      try {
-        body = await generateWithLlm(
-          client,
-          `Write a thorough, evaluator-ready response for this single RFP requirement (200-400 words). Start with a short Markdown compliance table (Compliance Status: ${complianceLabel(req.matchStatus)} | Delivery Method: ${inferDeliveryMethod(req)} | Cited Evidence). Then add ### How We Meet This Requirement (specific technical/operational implementation, configuration vs custom work) and ### Verification & Acceptance Test (how the agency verifies compliance). Cite exact [CODE] tags and mark any missing proof or effort estimate with [GAP: ...].`,
-          `RFP: ${rfp.title}\nRequirement ${req.refCode} (mandatory=${req.mandatory}, status=${req.matchStatus}): ${req.text}\nMatch rationale: ${req.matchNote ?? "None"}\n\nMatched facts:\n${formatFactBlock(relevantFacts)}`,
-          1600,
-        );
-        usedLlm = true;
-      } catch (error) {
-        if (!warning && error instanceof Error) {
-          warning = `Some sections used grounded templates (${error.message})`;
+        let body = buildFallbackRequirementAnswer(req, allFacts);
+        if (client && relevantFacts.length > 0) {
+          try {
+            body = await generateWithLlm(
+              client,
+              `Write a thorough, evaluator-ready response for this single RFP requirement (200-400 words). Start with a short Markdown compliance table (Compliance Status: ${complianceLabel(req.matchStatus)} | Delivery Method: ${inferDeliveryMethod(req)} | Cited Evidence). Then add ### How We Meet This Requirement (specific technical/operational implementation, configuration vs custom work) and ### Verification & Acceptance Test (how the agency verifies compliance). Cite exact [CODE] tags and mark any missing proof or effort estimate with [GAP: ...].`,
+              `RFP: ${rfp.title}\nRequirement ${req.refCode} (mandatory=${req.mandatory}, status=${req.matchStatus}): ${req.text}\nMatch rationale: ${req.matchNote ?? "None"}\n\nMatched facts:\n${formatFactBlock(relevantFacts)}`,
+              1600,
+            );
+            usedLlm = true;
+          } catch (error) {
+            if (!warning && error instanceof Error) {
+              warning = `Some sections used grounded templates (${error.message})`;
+            }
+          }
         }
-      }
-    }
 
-    saved.push(
-      createOrReplaceSection(
-        {
-          rfpId,
-          requirementId: req.id,
-          kind: "requirement_answer",
-          title: `${req.refCode}: ${req.text.slice(0, 80)}`,
-          bodyMarkdown: body.trim(),
-          sortOrder: coreSections.length + 1 + i,
-        },
-        handle,
-      ),
+        reqResults[i] = createOrReplaceSection(
+          {
+            rfpId,
+            requirementId: req.id,
+            kind: "requirement_answer",
+            title: `${req.refCode}: ${req.text.slice(0, 80)}`,
+            bodyMarkdown: body.trim(),
+            sortOrder: coreSections.length + 1 + i,
+          },
+          handle,
+        );
+      }),
     );
   }
+  saved.push(...reqResults);
 
   // 4. Attachment B · Submission Readiness & Evidence Checklist (prevents nonresponsive disqualifications)
   saved.push(

@@ -201,3 +201,31 @@ export const appSettings = sqliteTable("app_settings", {
   valueJson: text("value_json").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+export const ATTACHMENT_CATEGORIES = [
+  "security_plan",
+  "audit_report",
+  "accessibility",
+  "dr_bc",
+  "insurance",
+  "references",
+  "resumes",
+  "case_study",
+  "other",
+] as const;
+
+export type AttachmentCategory = (typeof ATTACHMENT_CATEGORIES)[number];
+
+export const libraryAttachments = sqliteTable("library_attachments", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  category: text("category").$type<AttachmentCategory>().notNull().default("other"),
+  filename: text("filename").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  pageCount: integer("page_count").notNull().default(0),
+  verified: integer("verified", { mode: "boolean" }).notNull().default(true),
+  includeByDefault: integer("include_by_default", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  createdAt: integer("created_at").notNull(),
+});

@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  listLibraryAttachments,
+  mergeProposalPdfWithAttachments,
+} from "@/lib/attachments/repository";
 import { requireApiAuth } from "@/lib/auth/server";
 import { listProposalSections } from "@/lib/drafting/repository";
 import {
@@ -100,8 +104,22 @@ export async function GET(request: NextRequest, context: RouteContext) {
             signal: AbortSignal.timeout(25_000),
           });
           if (pdfRes.ok) {
-            const bytes = await pdfRes.arrayBuffer();
-            return new NextResponse(bytes, {
+            let outputBytes = new Uint8Array(await pdfRes.arrayBuffer());
+            const includeAttachments =
+              request.nextUrl.searchParams.get("includeAttachments") === "1";
+            if (includeAttachments) {
+              const selected = listLibraryAttachments().filter(
+                (att) => att.includeByDefault,
+              );
+              if (selected.length > 0) {
+                const merged = await mergeProposalPdfWithAttachments(
+                  outputBytes,
+                  selected,
+                );
+                outputBytes = new Uint8Array(merged.bytes);
+              }
+            }
+            return new NextResponse(outputBytes, {
               status: 200,
               headers: {
                 "content-type": "application/pdf",

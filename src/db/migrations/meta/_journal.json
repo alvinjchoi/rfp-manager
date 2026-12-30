@@ -22,6 +22,13 @@
       "when": 1798599500000,
       "tag": "0002_section_excluded",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798601800000,
+      "tag": "0003_library_attachments",
+      "breakpoints": true
     }
   ]
 }
