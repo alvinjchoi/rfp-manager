@@ -85,6 +85,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
     case "pdf": {
       const rawTheme = request.nextUrl.searchParams.get("theme");
+      const download = request.nextUrl.searchParams.get("download") === "1";
       const theme: ProposalTheme =
         rawTheme === "executive" || rawTheme === "classic" ? rawTheme : "technical";
       const html = buildPrintableProposalHtml(rfp, sections, false, theme)
@@ -104,7 +105,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
               status: 200,
               headers: {
                 "content-type": "application/pdf",
-                "content-disposition": `inline; filename="${slug}-proposal.pdf"`,
+                "content-disposition": `${download ? "attachment" : "inline"}; filename="${slug}-proposal.pdf"`,
               },
             });
           }
@@ -112,7 +113,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
           console.error("Headless PDF render failed, falling back to print HTML:", err);
         }
       }
-      const fallbackHtml = buildPrintableProposalHtml(rfp, sections, true);
+      const fallbackHtml = buildPrintableProposalHtml(rfp, sections, true, theme);
       return new NextResponse(fallbackHtml, {
         status: 200,
         headers: {

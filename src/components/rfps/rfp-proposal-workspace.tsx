@@ -290,6 +290,7 @@ export function RfpProposalWorkspace({
     initialSubmittedPdf,
   );
   const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>("proposal");
   const [proposalView, setProposalView] = useState<"pdf" | "preview">(
     initialSections.length > 0 ? "preview" : initialSubmittedPdf ? "pdf" : "preview",
@@ -660,6 +661,52 @@ export function RfpProposalWorkspace({
     }
   }
 
+  async function handleDownloadPdf() {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    setBanner({
+      tone: "ok",
+      text: "Rendering your PDF on the server. It'll download in a moment.",
+    });
+    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error ?? "PDF render failed");
+      }
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!contentType.includes("application/pdf")) {
+        window.open(`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`, "_blank", "noopener,noreferrer");
+        setBanner({
+          tone: "warn",
+          text: "Headless PDF renderer unavailable; opened print view instead.",
+        });
+        return;
+      }
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const fileMatch = /filename="([^"]+)"/i.exec(disposition);
+      const filename = fileMatch?.[1] ?? "proposal.pdf";
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      setBanner(null);
+    } catch (error) {
+      setBanner({
+        tone: "error",
+        text: error instanceof Error ? error.message : "PDF download failed",
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
   async function handleMoveSection(sectionId: string, dir: -1 | 1) {
     const visible = sections.filter((s) => !s.excluded);
     const visIdx = visible.findIndex((s) => s.id === sectionId);
@@ -954,6 +1001,18 @@ export function RfpProposalWorkspace({
                 <Upload className="h-3.5 w-3.5" />
                 {submittedPdf ? "Replace submitted PDF" : "Upload submitted PDF"}
               </button>
+              {submittedPdf ? (
+                <a
+                  href={`/api/rfps/${rfp.id}/submitted-pdf`}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  View original PDF
+                </a>
+              ) : null}
               {rfp.sourceUrl ? (
                 <button
                   type="button"
@@ -1473,39 +1532,19 @@ export function RfpProposalWorkspace({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {submittedPdf ? (
-                        <div
-                          role="radiogroup"
-                          aria-label="Proposal view"
-                          className="inline-flex rounded-[7px] border border-[var(--line)] bg-[var(--bg-card)] p-0.5 text-xs"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setProposalView("preview")}
-                            className="rounded-[5px] bg-[var(--selected)] px-2.5 py-1 font-medium text-[var(--ink)]"
-                          >
-                            Proposal
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setProposalView("pdf")}
-                            className="rounded-[5px] px-2.5 py-1 font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                          >
-                            Original PDF
-                          </button>
-                        </div>
-                      ) : null}
-                      <a
-                        href={`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)]"
-                      >
+                    <button
+                      type="button"
+                      disabled={downloadingPdf}
+                      onClick={() => void handleDownloadPdf()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)] disabled:opacity-60"
+                    >
+                      {downloadingPdf ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
                         <Download className="h-3.5 w-3.5" />
-                        PDF
-                      </a>
-                    </div>
+                      )}
+                      {downloadingPdf ? "Rendering…" : "PDF"}
+                    </button>
                   </div>
 
                   {/* Direct-on-paper Dossier document editor */}
@@ -1905,6 +1944,47 @@ export function RfpProposalWorkspace({
                   </span>
                   {rfp.fetchNote ? <span>{rfp.fetchNote}</span> : null}
                 </div>
+                {submittedPdf ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--line)] bg-[var(--bg-surface)] px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--muted)]">
+                        Archived submitted PDF
+                      </p>
+                      <p className="truncate text-xs font-medium text-[var(--ink)]">
+                        {submittedPdf.filename}{" "}
+                        <span className="font-normal text-[var(--muted)]">
+                          · {Math.max(1, Math.round(submittedPdf.size / 1024))} KB
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`/api/rfps/${rfp.id}/submitted-pdf`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open
+                      </a>
+                      <a
+                        href={`/api/rfps/${rfp.id}/submitted-pdf?download=1`}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePdf()}
+                        aria-label="Delete uploaded PDF"
+                        className="grid size-8 place-items-center rounded-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] text-[var(--muted)] hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 <pre className="max-h-[55vh] overflow-auto rounded-[8px] border border-[var(--line)] bg-[var(--bg-surface)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink)]">
                   {rfp.rawText || "No source text cached yet."}
                 </pre>
