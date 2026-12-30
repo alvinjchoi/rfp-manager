@@ -478,7 +478,7 @@ export function RfpProposalWorkspace({
           {(
             [
               ["proposal", "Proposal"],
-              ["summary", "Summary"],
+              ["summary", "Notes"],
               ["requirements", "Requirements"],
               ["source", "Source"],
             ] as const
