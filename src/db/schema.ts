@@ -174,6 +174,7 @@ export const proposalSections = sqliteTable(
     bodyMarkdown: text("body_markdown").notNull().default(""),
     citedFactIdsJson: text("cited_fact_ids_json").notNull().default("[]"),
     gapCount: integer("gap_count").notNull().default(0),
+    excluded: integer("excluded", { mode: "boolean" }).notNull().default(false),
     sortOrder: integer("sort_order").notNull().default(0),
     updatedAt: integer("updated_at").notNull(),
   },

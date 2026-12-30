@@ -15,6 +15,13 @@
       "when": 1798581914685,
       "tag": "0001_white_monster_badoon",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798599500000,
+      "tag": "0002_section_excluded",
+      "breakpoints": true
     }
   ]
 }

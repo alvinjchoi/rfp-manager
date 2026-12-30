@@ -251,9 +251,6 @@ export function RfpProposalWorkspace({
   const [theme, setTheme] = useState<ProposalTheme>("technical");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
-  const [hiddenSectionIds, setHiddenSectionIds] = useState<Set<string>>(
-    () => new Set(),
-  );
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [detailsSectionId, setDetailsSectionId] = useState<string | null>(null);
   const [regenSectionId, setRegenSectionId] = useState<string | null>(null);
@@ -550,16 +547,48 @@ export function RfpProposalWorkspace({
     if (res.ok) await refreshRfp();
   }
 
+  async function handleSetSectionExcluded(
+    sectionId: string,
+    excluded: boolean,
+    label?: string,
+  ) {
+    setSections((prev) =>
+      prev.map((s) => (s.id === sectionId ? { ...s, excluded } : s)),
+    );
+    const res = await fetch(`/api/rfps/${rfp.id}/sections/${sectionId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ excluded }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        section: ProposalSectionRecord;
+        readiness: ExportReadiness;
+      };
+      setSections((prev) =>
+        prev.map((s) => (s.id === sectionId ? data.section : s)),
+      );
+      setReadiness(data.readiness);
+      if (label) {
+        setUndoState({
+          sectionId,
+          label,
+          restoreVisibility: true,
+        });
+      }
+    } else {
+      setSections((prev) =>
+        prev.map((s) => (s.id === sectionId ? { ...s, excluded: !excluded } : s)),
+      );
+    }
+  }
+
   async function handleUndo() {
     if (!undoState) return;
     const snap = undoState;
     setUndoState(null);
     if (snap.restoreVisibility) {
-      setHiddenSectionIds((prev) => {
-        const next = new Set(prev);
-        next.delete(snap.sectionId);
-        return next;
-      });
+      await handleSetSectionExcluded(snap.sectionId, false);
       return;
     }
     if (snap.previousBody !== undefined) {
@@ -585,16 +614,38 @@ export function RfpProposalWorkspace({
     }
   }
 
-  function handleMoveSection(sectionId: string, dir: -1 | 1) {
-    setSections((prev) => {
-      const idx = prev.findIndex((s) => s.id === sectionId);
-      const nextIdx = idx + dir;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(nextIdx, 0, moved!);
-      return copy;
+  async function handleMoveSection(sectionId: string, dir: -1 | 1) {
+    const visible = sections.filter((s) => !s.excluded);
+    const visIdx = visible.findIndex((s) => s.id === sectionId);
+    const targetVisIdx = visIdx + dir;
+    if (visIdx < 0 || targetVisIdx < 0 || targetVisIdx >= visible.length) return;
+    const neighborId = visible[targetVisIdx]!.id;
+
+    const fromIdx = sections.findIndex((s) => s.id === sectionId);
+    const toIdx = sections.findIndex((s) => s.id === neighborId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const previous = sections;
+    const reordered = [...sections];
+    const [moved] = reordered.splice(fromIdx, 1);
+    reordered.splice(toIdx, 0, moved!);
+    setSections(reordered);
+
+    const res = await fetch(`/api/rfps/${rfp.id}/sections/reorder`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sectionIds: reordered.map((s) => s.id) }),
     });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        sections: ProposalSectionRecord[];
+        readiness: ExportReadiness;
+      };
+      setSections(data.sections);
+      setReadiness(data.readiness);
+    } else {
+      setSections(previous);
+    }
   }
 
   async function handleRegenerateSection(section: ProposalSectionRecord) {
@@ -706,12 +757,19 @@ export function RfpProposalWorkspace({
   }
 
   const fitVerdict = (() => {
-    if (rfp.requirementsTotal === 0) return "Not matched";
+    if (rfp.requirementsTotal === 0) return "No requirements to check";
     const ratio = rfp.requirementsCovered / rfp.requirementsTotal;
-    if (ratio >= 0.7) return "Strong fit";
+    const mustMissing = rfp.requirements.some(
+      (r) =>
+        (r.mandatory || r.kind === "eligibility") &&
+        r.matchStatus !== "covered" &&
+        r.matchStatus !== "pass",
+    );
+    if (ratio >= 0.7 && !mustMissing) return "Strong fit";
+    if (ratio >= 0.5) return "Good fit";
     const hasPartial = rfp.requirements.some((r) => r.matchStatus === "partial");
     if (ratio >= 0.3 || hasPartial) return "Partial fit";
-    return "Needs review";
+    return "Long shot";
   })();
 
   const fitMeta = [
@@ -1333,18 +1391,13 @@ export function RfpProposalWorkspace({
                         {sectionsMenuOpen ? (
                           <div className="absolute top-8 left-0 z-30 max-h-72 w-64 overflow-y-auto rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-1.5 shadow-lg">
                             {sections.map((s) => {
-                              const hidden = hiddenSectionIds.has(s.id);
+                              const hidden = s.excluded;
                               return (
                                 <button
                                   key={s.id}
                                   type="button"
                                   onClick={() =>
-                                    setHiddenSectionIds((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(s.id)) next.delete(s.id);
-                                      else next.add(s.id);
-                                      return next;
-                                    })
+                                    void handleSetSectionExcluded(s.id, !hidden)
                                   }
                                   className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--hover)]"
                                 >
@@ -1423,7 +1476,7 @@ export function RfpProposalWorkspace({
                     {/* Sections with Dossier dark floating inline toolbar on hover/selection */}
                     <div className="mt-8 space-y-7">
                       {sections
-                        .filter((s) => !hiddenSectionIds.has(s.id))
+                        .filter((s) => !s.excluded)
                         .map((section, visibleIdx, visibleList) => {
                           const selected = activeSection?.id === section.id;
                           const isEditing = editingSectionId === section.id;
@@ -1505,18 +1558,13 @@ export function RfpProposalWorkspace({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setHiddenSectionIds((prev) => {
-                                      const next = new Set(prev);
-                                      next.add(section.id);
-                                      return next;
-                                    });
-                                    setUndoState({
-                                      sectionId: section.id,
-                                      label: `Left out "${section.title.slice(0, 32)}"`,
-                                      restoreVisibility: true,
-                                    });
-                                  }}
+                                  onClick={() =>
+                                    void handleSetSectionExcluded(
+                                      section.id,
+                                      true,
+                                      `Left out "${section.title.slice(0, 32)}"`,
+                                    )
+                                  }
                                   className="rounded px-2 py-0.5 hover:bg-white/15"
                                 >
                                   Leave out
@@ -1524,7 +1572,9 @@ export function RfpProposalWorkspace({
                                 <button
                                   type="button"
                                   disabled={visibleIdx === 0}
-                                  onClick={() => handleMoveSection(section.id, -1)}
+                                  onClick={() =>
+                                    void handleMoveSection(section.id, -1)
+                                  }
                                   aria-label="Move up"
                                   className="rounded p-1 hover:bg-white/15 disabled:opacity-30"
                                 >
@@ -1533,7 +1583,9 @@ export function RfpProposalWorkspace({
                                 <button
                                   type="button"
                                   disabled={visibleIdx === visibleList.length - 1}
-                                  onClick={() => handleMoveSection(section.id, 1)}
+                                  onClick={() =>
+                                    void handleMoveSection(section.id, 1)
+                                  }
                                   aria-label="Move down"
                                   className="rounded p-1 hover:bg-white/15 disabled:opacity-30"
                                 >

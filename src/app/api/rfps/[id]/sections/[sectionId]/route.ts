@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
 const patchSectionSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   bodyMarkdown: z.string().max(40_000).optional(),
+  excluded: z.boolean().optional(),
 });
 
 type RouteContext = { params: Promise<{ id: string; sectionId: string }> };

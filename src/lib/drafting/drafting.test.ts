@@ -8,7 +8,7 @@ import type { LlmClient } from "@/lib/llm";
 import { createRfpRecord } from "@/lib/rfps/repository";
 import { scoreRfpRequirements } from "@/lib/scoring/match";
 import { generateProposalDraft } from "./generator";
-import { updateProposalSection } from "./repository";
+import { reorderProposalSections, updateProposalSection } from "./repository";
 import { validateDraftMarkdown } from "./validator";
 
 const tempDirs: string[] = [];
@@ -163,5 +163,49 @@ describe("draft validator and generator", () => {
     const result = await generateProposalDraft(rfp.id, { handle, client });
     expect(result.usedLlm).toBe(true);
     expect(result.sections[0]?.citedFactCodes).toEqual(["CO-001"]);
+  });
+
+  it("persists section excluded visibility and reorder order", async () => {
+    const handle = createTestDb();
+    createFact(
+      {
+        code: "SEC-001",
+        category: "security",
+        title: "SOC 2",
+        content: "Annual audit.",
+        tags: ["soc2"],
+        verified: true,
+      },
+      handle,
+    );
+    const rfp = createRfpRecord(
+      {
+        title: "Order Test RFP",
+        stage: "drafting",
+        requirements: [
+          { text: "SOC 2 audit", mandatory: true },
+          { text: "24/7 phone desk", mandatory: false },
+        ],
+      },
+      handle,
+    );
+    const draft = await generateProposalDraft(rfp.id, { handle });
+    expect(draft.sections.length).toBeGreaterThanOrEqual(3);
+
+    const [first, second, third] = draft.sections;
+    const reordered = reorderProposalSections(
+      rfp.id,
+      [third!.id, first!.id, second!.id],
+      handle,
+    );
+    expect(reordered.map((s) => s.id)).toEqual([third!.id, first!.id, second!.id]);
+
+    const hidden = updateProposalSection(
+      rfp.id,
+      third!.id,
+      { excluded: true },
+      handle,
+    );
+    expect(hidden?.excluded).toBe(true);
   });
 });

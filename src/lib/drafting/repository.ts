@@ -18,6 +18,7 @@ export interface ProposalSectionRecord {
   unverifiedCodes: string[];
   gapCount: number;
   uncitedSentences: number;
+  excluded: boolean;
   updatedAt: number;
   sortOrder: number;
 }
@@ -40,6 +41,7 @@ function hydrateSection(
     unverifiedCodes: validation.unverifiedCodes,
     gapCount: validation.gapCount,
     uncitedSentences: validation.uncitedSentences,
+    excluded: Boolean(row.excluded),
     updatedAt: row.updatedAt,
     sortOrder: row.sortOrder,
   };
@@ -142,7 +144,7 @@ export function createOrReplaceSection(
 export function updateProposalSection(
   rfpId: string,
   sectionId: string,
-  patch: { title?: string; bodyMarkdown?: string },
+  patch: { title?: string; bodyMarkdown?: string; excluded?: boolean },
   handle: DatabaseHandle = getDatabase(),
 ): ProposalSectionRecord | null {
   const existing = handle.db
@@ -166,6 +168,7 @@ export function updateProposalSection(
     .set({
       title: patch.title ?? existing.title,
       bodyMarkdown: nextBody,
+      excluded: patch.excluded ?? existing.excluded,
       citedFactIdsJson: JSON.stringify(validation.citedFactIds),
       gapCount: validation.gapCount,
       updatedAt: Date.now(),
@@ -179,6 +182,54 @@ export function updateProposalSection(
     .where(eq(proposalSections.id, sectionId))
     .get();
   return updated ? hydrateSection(updated, allFacts) : null;
+}
+
+export function reorderProposalSections(
+  rfpId: string,
+  orderedSectionIds: string[],
+  handle: DatabaseHandle = getDatabase(),
+): ProposalSectionRecord[] {
+  const existing = handle.db
+    .select({ id: proposalSections.id })
+    .from(proposalSections)
+    .where(eq(proposalSections.rfpId, rfpId))
+    .orderBy(asc(proposalSections.sortOrder))
+    .all();
+
+  const validIds = new Set(existing.map((row) => row.id));
+  const seen = new Set<string>();
+  const finalOrder: string[] = [];
+
+  for (const id of orderedSectionIds) {
+    if (validIds.has(id) && !seen.has(id)) {
+      seen.add(id);
+      finalOrder.push(id);
+    }
+  }
+  for (const row of existing) {
+    if (!seen.has(row.id)) {
+      finalOrder.push(row.id);
+    }
+  }
+
+  const now = Date.now();
+  const tx = handle.sqlite.transaction(() => {
+    finalOrder.forEach((id, idx) => {
+      handle.db
+        .update(proposalSections)
+        .set({ sortOrder: idx, updatedAt: now })
+        .where(
+          and(
+            eq(proposalSections.id, id),
+            eq(proposalSections.rfpId, rfpId),
+          ),
+        )
+        .run();
+    });
+  });
+  tx();
+
+  return listProposalSections(rfpId, handle);
 }
 
 export function deleteProposalSection(

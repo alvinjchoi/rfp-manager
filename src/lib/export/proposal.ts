@@ -12,12 +12,13 @@ export interface ExportReadiness {
 export function getExportReadiness(
   sections: ProposalSectionRecord[],
 ): ExportReadiness {
+  const included = sections.filter((section) => !section.excluded);
   const unknown = new Set<string>();
   const unverified = new Set<string>();
   let totalGaps = 0;
   let uncitedSentences = 0;
 
-  for (const section of sections) {
+  for (const section of included) {
     totalGaps += section.gapCount;
     uncitedSentences += section.uncitedSentences;
     for (const code of section.unknownCodes) unknown.add(code);
@@ -29,7 +30,7 @@ export function getExportReadiness(
     unknownCitations: Array.from(unknown).sort(),
     unverifiedCitations: Array.from(unverified).sort(),
     uncitedSentences,
-    ready: totalGaps === 0 && unknown.size === 0 && sections.length > 0,
+    ready: totalGaps === 0 && unknown.size === 0 && included.length > 0,
   };
 }
 
@@ -114,7 +115,7 @@ export function buildProposalMarkdown(
     );
   }
 
-  for (const section of sections) {
+  for (const section of sections.filter((s) => !s.excluded)) {
     lines.push(`## ${section.title}`, "", section.bodyMarkdown.trim(), "");
     if (section.citedFactCodes.length > 0) {
       lines.push(
@@ -211,6 +212,7 @@ export function buildPrintableProposalHtml(
   const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.technical;
   const readiness = getExportReadiness(sections);
   const sectionsHtml = sections
+    .filter((section) => !section.excluded)
     .map(
       (section) => `
       <section class="proposal-section">

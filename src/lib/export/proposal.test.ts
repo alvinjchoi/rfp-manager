@@ -62,16 +62,32 @@ const sections: ProposalSectionRecord[] = [
     unverifiedCodes: [],
     gapCount: 1,
     uncitedSentences: 0,
+    excluded: false,
     sortOrder: 0,
     updatedAt: 1,
   },
 ];
 
 describe("proposal exporters", () => {
-  it("reports readiness warnings when gaps remain", () => {
+  it("reports readiness warnings when gaps remain and omits excluded sections", () => {
     const readiness = getExportReadiness(sections);
     expect(readiness.ready).toBe(false);
     expect(readiness.totalGaps).toBe(1);
+
+    const withExcluded: ProposalSectionRecord[] = [
+      { ...sections[0]!, excluded: true },
+      {
+        ...sections[0]!,
+        id: "sec-2",
+        title: "Clean Section",
+        bodyMarkdown: "SOC 2 Type II certified [SEC-001].",
+        gapCount: 0,
+        excluded: false,
+      },
+    ];
+    expect(getExportReadiness(withExcluded).ready).toBe(true);
+    expect(buildProposalMarkdown(rfp, withExcluded)).not.toContain("Executive Summary");
+    expect(buildPrintableProposalHtml(rfp, withExcluded)).not.toContain("Executive Summary");
   });
 
   it("neutralizes CSV formula injection and escapes HTML XSS", () => {
