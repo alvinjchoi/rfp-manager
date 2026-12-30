@@ -1,5 +1,9 @@
 import type { z } from "zod";
-import { LlmError } from "./errors";
+import {
+  buildLlmErrorHint,
+  LlmError,
+  parseProviderErrorBody,
+} from "./errors";
 import { parseJsonWithSchema } from "./json";
 import type {
   LlmClient,
@@ -52,8 +56,7 @@ function withJsonInstruction(options: LlmGenerateOptions): LlmGenerateOptions {
 
 async function readErrorBody(response: Response): Promise<string> {
   try {
-    const text = await response.text();
-    return text.slice(0, 400).trim();
+    return (await response.text()).trim();
   } catch {
     return "";
   }
@@ -86,17 +89,28 @@ async function postJson(
       error instanceof Error && error.name === "AbortError"
         ? `Request timed out after ${timeoutMs}ms.`
         : `Network request failed: ${error instanceof Error ? error.message : String(error)}`;
-    throw new LlmError(provider, message, { cause: error });
+    const hint = buildLlmErrorHint(undefined, undefined, undefined, message, url);
+    throw new LlmError(provider, message, { hint, cause: error });
   } finally {
     clearTimeout(timer);
   }
 
   if (!response.ok) {
-    const detail = await readErrorBody(response);
+    const rawDetail = await readErrorBody(response);
+    const parsed = parseProviderErrorBody(rawDetail);
+    const errorCode = parsed.code ?? parsed.type;
+    const hint = buildLlmErrorHint(
+      response.status,
+      parsed.code,
+      parsed.type,
+      parsed.message,
+      url,
+    );
+    const label = errorCode ? ` (${errorCode})` : "";
     throw new LlmError(
       provider,
-      `HTTP ${response.status} from ${provider}${detail ? `: ${detail}` : ""}`,
-      { status: response.status },
+      `HTTP ${response.status}${label} from ${provider}${parsed.message ? `: ${parsed.message}` : ""}`,
+      { status: response.status, code: errorCode, hint },
     );
   }
 

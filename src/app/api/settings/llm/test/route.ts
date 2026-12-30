@@ -63,6 +63,8 @@ export async function POST(request: NextRequest) {
           ok: false,
           provider: error.provider,
           status: error.status,
+          code: error.code,
+          hint: error.hint,
           latencyMs,
           error: error.message,
         },

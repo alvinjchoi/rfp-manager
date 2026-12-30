@@ -140,4 +140,75 @@ describe("LLM adapters", () => {
       parseJsonWithSchema("gemini", "not json", z.object({ ok: z.boolean() })),
     ).toThrow(LlmError);
   });
+
+  it("parses 429 spend limit, quota, and rate limit errors with actionable hints", async () => {
+    const cases = [
+      {
+        body: {
+          error: {
+            message: "Your organization has reached its configured enforced spend limit.",
+            type: "insufficient_quota",
+            code: "organization_spend_limit_exceeded",
+          },
+        },
+        expectedCode: "organization_spend_limit_exceeded",
+        expectedHint: /enforced monthly spend limit/i,
+      },
+      {
+        body: {
+          error: {
+            message: "You exceeded your current quota.",
+            type: "insufficient_quota",
+            code: "insufficient_quota",
+          },
+        },
+        expectedCode: "insufficient_quota",
+        expectedHint: /quota or billing credits/i,
+      },
+      {
+        body: {
+          error: {
+            message: "Rate limit reached for requests.",
+            type: "requests",
+            code: "rate_limit_exceeded",
+          },
+        },
+        expectedCode: "rate_limit_exceeded",
+        expectedHint: /rate limit hit/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(JSON.stringify(testCase.body), {
+          status: 429,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const client = createLlmClient(
+        {
+          provider: "openai_compatible",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4.1-mini",
+          apiKey: "sk-test",
+        },
+        fetchMock,
+      );
+
+      let caught: unknown;
+      try {
+        await client.generateText({ messages: [{ role: "user", content: "hi" }] });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(LlmError);
+      const err = caught as LlmError;
+      expect(err.status).toBe(429);
+      expect(err.code).toBe(testCase.expectedCode);
+      expect(err.hint).toMatch(testCase.expectedHint);
+      expect(err.message).not.toContain("{");
+      expect(err.message).toContain(testCase.body.error.message);
+    }
+  });
 });

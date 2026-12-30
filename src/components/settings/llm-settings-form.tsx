@@ -59,6 +59,9 @@ const OPENAI_PRESETS = [
 
 interface TestResult {
   ok: boolean;
+  status?: number;
+  code?: string;
+  hint?: string;
   latencyMs?: number;
   reply?: string;
   model?: string;
@@ -346,7 +349,11 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
             <span>
               {testResult.ok
                 ? `Connected (${testResult.latencyMs} ms)`
-                : "Connection failed"}
+                : `Connection failed${
+                    testResult.status
+                      ? ` (HTTP ${testResult.status}${testResult.code ? ` · ${testResult.code}` : ""})`
+                      : ""
+                  }`}
             </span>
           </div>
           {testResult.ok && testResult.reply ? (
@@ -354,8 +361,13 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
               Response: {testResult.reply}
             </p>
           ) : null}
+          {!testResult.ok && testResult.hint ? (
+            <p className="mt-1 text-xs font-medium">{testResult.hint}</p>
+          ) : null}
           {!testResult.ok && testResult.error ? (
-            <p className="mt-1 text-xs opacity-90">{testResult.error}</p>
+            <p className="mt-1 font-mono text-[11px] opacity-80">
+              {testResult.error}
+            </p>
           ) : null}
         </div>
       ) : null}
