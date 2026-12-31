@@ -150,7 +150,7 @@ async function renderHtmlToPdf(html) {
     return await page.pdf({
       format: "Letter",
       printBackground: true,
-      margin: { top: "0.65in", right: "0.65in", bottom: "0.65in", left: "0.65in" },
+      preferCSSPageSize: true,
     });
   } finally {
     await context.close().catch(() => {});

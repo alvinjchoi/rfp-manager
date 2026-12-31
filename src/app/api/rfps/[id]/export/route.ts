@@ -5,6 +5,7 @@ import {
 } from "@/lib/attachments/repository";
 import { requireApiAuth } from "@/lib/auth/server";
 import { listProposalSections } from "@/lib/drafting/repository";
+import { loadBrandConfig } from "@/lib/export/brand";
 import {
   buildPrintableProposalHtml,
   buildProposalMarkdown,
@@ -79,7 +80,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       const clean = request.nextUrl.searchParams.get("clean") === "1";
       const theme: ProposalTheme =
         rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
-      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme, { clean });
+      const brand = loadBrandConfig();
+      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme, {
+        clean,
+        brand,
+      });
       return new NextResponse(html, {
         status: 200,
         headers: {
@@ -129,13 +134,20 @@ export async function GET(request: NextRequest, context: RouteContext) {
             : sections;
       const rfpForVolume =
         volume === "cost" ? { ...rfp, requirements: [] } : rfp;
+      const volumeTitle =
+        volume === "technical"
+          ? "TECHNICAL PROPOSAL"
+          : volume === "cost"
+            ? "COST PROPOSAL"
+            : "PROPOSAL RESPONSE";
+      const brand = loadBrandConfig();
 
       const html = buildPrintableProposalHtml(
         rfpForVolume,
         filteredSections,
         false,
         theme,
-        { clean },
+        { clean, brand, volumeTitle },
       ).replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
       const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();
       if (browserBaseUrl) {
@@ -181,7 +193,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         filteredSections,
         true,
         theme,
-        { clean },
+        { clean, brand, volumeTitle },
       );
       return new NextResponse(fallbackHtml, {
         status: 200,

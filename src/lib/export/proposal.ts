@@ -1,5 +1,6 @@
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { RfpDetail } from "@/lib/rfps/types";
+import type { BrandConfig } from "./brand";
 import {
   parseMarkdownBlocks,
   stripDuplicateLeadingHeading,
@@ -257,23 +258,119 @@ function shortTocTitle(raw: string): string {
 
 export type ProposalTheme = "technical" | "executive" | "classic";
 
-const THEME_ACCENT: Record<ProposalTheme, { color: string; font: string; headingFont: string }> = {
+const THEME_ACCENT: Record<
+  ProposalTheme,
+  {
+    color: string;
+    coverBg: string;
+    coverAccent: string;
+    coverMuted: string;
+    coverLine: string;
+    font: string;
+    headingFont: string;
+  }
+> = {
   executive: {
     color: "#1e3a5f",
+    coverBg: "#0b243b",
+    coverAccent: "#7dd3fc",
+    coverMuted: "#b9cde0",
+    coverLine: "rgba(125, 211, 252, 0.22)",
     font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     headingFont: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
   },
   classic: {
     color: "#1d1c1a",
+    coverBg: "#181715",
+    coverAccent: "#d6cfc2",
+    coverMuted: "#b5aea2",
+    coverLine: "rgba(214, 207, 194, 0.22)",
     font: 'Georgia, "Times New Roman", serif',
     headingFont: 'Georgia, "Times New Roman", serif',
   },
   technical: {
     color: "#0f766e",
+    coverBg: "#08282b",
+    coverAccent: "#5eead4",
+    coverMuted: "#b3d1cf",
+    coverLine: "rgba(94, 234, 212, 0.22)",
     font: 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     headingFont: 'ui-monospace, SFMono-Regular, Menlo, monospace',
   },
 };
+
+const US_STATE_NAMES: Record<string, string> = {
+  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California",
+  CO: "Colorado", CT: "Connecticut", DE: "Delaware", FL: "Florida", GA: "Georgia",
+  HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa",
+  KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland",
+  MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri",
+  MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey",
+  NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio",
+  OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina",
+  SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont",
+  VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
+  DC: "District of Columbia",
+};
+
+function cleanCoverRegion(region: string | null | undefined): string {
+  if (!region) return "";
+  const noEmoji = region.replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}]/gu, "").trim();
+  const stateMatch = noEmoji.match(/\b([A-Z]{2})\b$/);
+  if (noEmoji.toUpperCase().includes("US") && stateMatch && US_STATE_NAMES[stateMatch[1]!]) {
+    return US_STATE_NAMES[stateMatch[1]!]!;
+  }
+  return noEmoji.replace(/\s*·\s*/g, " / ");
+}
+
+function extractSolicitationCode(rfp: RfpDetail): string {
+  const haystack = `${rfp.title}\n${rfp.summary ?? ""}\n${(rfp.rawText ?? "").slice(0, 2500)}`;
+  const explicit = haystack.match(
+    /\b(?:RFP|RFQ|RFI|IFB|SSoM|LP)[-\s#]*([A-Z]{2,8}[-\s]\d{4}[-\s]\d{2,4}|\d{2,4}[-\s][A-Z0-9]{2,6})\b/i,
+  );
+  if (explicit) return explicit[0]!.replace(/^RFP\s*#?\s*/i, "").replace(/\s+/g, "-").trim();
+  const code = haystack.match(/\b([A-Za-z]{2,6}-\d{4}-\d{2,4})\b/);
+  return code?.[1] ?? "RFP RESPONSE";
+}
+
+function formatCoverDate(isoDate: string | null | undefined): string {
+  const raw = isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate)
+    ? isoDate
+    : new Date().toISOString().slice(0, 10);
+  const [y, m, d] = raw.split("-").map(Number);
+  const months = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  return `${d} ${months[(m ?? 1) - 1] ?? "January"} ${y}`;
+}
+
+function buildCoverWavesSvg(
+  coverBg: string,
+  accentColor: string,
+  lineColor: string,
+): string {
+  const paths: string[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    const dy = i * 10;
+    paths.push(
+      `<path d="M -20 ${110 + dy} C 160 ${56 + dy}, 260 ${172 + dy}, 420 ${122 + dy} C 560 ${76 + dy}, 670 ${30 + dy}, 840 ${82 + dy}" fill="none" stroke="${lineColor}" stroke-width="1"/>`,
+    );
+  }
+  const primary = `<path d="M -20 116 C 160 62, 260 178, 420 128 C 560 82, 670 36, 840 88" fill="none" stroke="${accentColor}" stroke-width="1.8" stroke-opacity="0.72"/>`;
+  const dots = [
+    [136, 108],
+    [358, 144],
+    [662, 64],
+  ]
+    .map(
+      ([cx, cy]) =>
+        `<circle cx="${cx}" cy="${cy}" r="7" fill="${coverBg}" stroke="${accentColor}" stroke-width="1.8"/>` +
+        `<circle cx="${cx}" cy="${cy}" r="2.6" fill="${accentColor}"/>`,
+    )
+    .join("");
+  return `<svg class="cover-waves" viewBox="0 0 816 240" preserveAspectRatio="none" aria-hidden="true">${paths.join("")}${primary}${dots}</svg>`;
+}
 
 const COMPLIANCE_LABEL: Record<string, string> = {
   covered: "Meets",
@@ -288,6 +385,10 @@ const COMPLIANCE_LABEL: Record<string, string> = {
 export interface PrintableProposalOptions {
   /** Hide internal draft review banner and gap counts for clean submission PDFs. */
   clean?: boolean;
+  /** Optional vendor branding / logo loaded from Brand Settings (never hardcoded). */
+  brand?: BrandConfig | null;
+  /** Optional document volume heading shown on the cover (e.g. "TECHNICAL PROPOSAL"). */
+  volumeTitle?: string;
 }
 
 export function buildPrintableProposalHtml(
@@ -299,12 +400,33 @@ export function buildPrintableProposalHtml(
 ): string {
   const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.executive;
   const clean = Boolean(options?.clean);
+  const brand = options?.brand;
+  const volumeTitle = options?.volumeTitle ?? "PROPOSAL RESPONSE";
   const readiness = getExportReadiness(sections, rfp);
   const included = sections.filter((section) => !section.excluded);
 
   // Order Attachment A (RTM) ahead of Attachment B (Submission Readiness Checklist).
   const bodySections = included.filter((section) => !isAttachmentBSection(section));
   const trailingSections = included.filter(isAttachmentBSection);
+
+  const solicitationCode = extractSolicitationCode(rfp);
+  const coverRegion = cleanCoverRegion(rfp.region);
+  const coverMetaLeft = [solicitationCode, coverRegion]
+    .filter(Boolean)
+    .map((part) => part.toUpperCase())
+    .join("  /  ");
+  const coverContact = [brand?.contactName, brand?.contactEmail]
+    .filter(Boolean)
+    .join("  /  ");
+  const coverBrandMark = brand?.logoDataUrl
+    ? `<img class="cover-logo" src="${brand.logoDataUrl}" alt="${escapeHtml(brand.companyName || "Company logo")}" />`
+    : brand?.companyName
+      ? `<span class="cover-wordmark">${escapeHtml(brand.companyName)}</span>`
+      : "";
+  const coverFooterLeft = brand?.companyName
+    ? `${brand.companyName.toUpperCase()}  /  PROPOSAL`
+    : "PROPOSAL RESPONSE";
+  const coverDate = formatCoverDate(rfp.dueDate);
 
   const tocEntries: Array<{ num: string; title: string; meta: string }> = [
     ...bodySections.map((s, idx) => ({
@@ -405,22 +527,34 @@ export function buildPrintableProposalHtml(
       @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5px; color: #64748b; }
     }
     @page :first {
+      size: letter;
+      margin: 0;
       @top-left { content: none; }
       @top-right { content: none; }
       @bottom-right { content: none; }
     }
     * { box-sizing: border-box; }
-    body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.5; max-width: 780px; margin: 0 auto; padding: 20px 24px; font-size: 10.8px; }
-    .cover { display: flex; flex-direction: column; justify-content: space-between; min-height: 9.2in; border-top: 6px solid ${palette.color}; padding-top: 64px; page-break-after: always; }
-    .cover-main { max-width: 640px; }
+    body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.5; max-width: 780px; margin: 0 auto; padding: 20px 24px; font-size: 10.8px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .cover { position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 8.5in; height: 11in; margin: 0 auto; background: ${palette.coverBg}; color: #f8fafc; overflow: hidden; page-break-after: always; break-after: page; }
+    @media screen { .cover { width: 100%; height: 920px; border-radius: 6px; margin-bottom: 24px; } }
+    .cover-top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 0.72in 0.78in 0; }
+    .cover-meta { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; color: ${palette.coverAccent}; }
+    .cover-logo { height: 28px; width: auto; max-width: 190px; object-fit: contain; display: block; }
+    .cover-wordmark { font-size: 24px; font-weight: 800; letter-spacing: -0.04em; color: #ffffff; }
+    .cover-center { position: relative; z-index: 2; text-align: center; padding: 0 0.85in; margin-top: -0.8in; }
+    .cover-eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${palette.coverAccent}; margin-bottom: 18px; }
+    .cover h1 { font-family: ${palette.headingFont}; font-size: 36px; font-weight: 500; letter-spacing: 0.04em; line-height: 1.16; margin: 0; color: #ffffff; }
+    .cover-rule { width: 58px; height: 1.5px; background: ${palette.coverAccent}; margin: 26px auto; }
+    .cover-project { font-size: 23px; font-weight: 700; line-height: 1.28; color: #ffffff; max-width: 560px; margin: 0 auto 22px; }
+    .cover-for { font-size: 14px; color: ${palette.coverMuted}; margin-bottom: 24px; }
+    .cover-for strong { color: #f1f5f9; font-weight: 600; }
+    .cover-eval-note { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; color: ${palette.coverAccent}; margin-bottom: 8px; }
+    .cover-contact { font-size: 13px; font-weight: 600; color: #ffffff; }
+    .cover-bottom { position: relative; z-index: 2; padding: 0 0.78in 0.56in; }
+    .cover-footer { display: flex; justify-content: space-between; align-items: baseline; border-top: 1px solid rgba(255,255,255,0.2); padding-top: 14px; font-size: 10.2px; color: ${palette.coverMuted}; }
+    .cover-footer strong { letter-spacing: 0.08em; color: #f8fafc; font-weight: 700; }
+    .cover-waves { position: absolute; left: 0; right: 0; bottom: 0.95in; width: 100%; height: 2.85in; z-index: 1; pointer-events: none; }
     .eyebrow { font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: ${palette.color}; font-weight: 700; margin-bottom: 10px; }
-    h1 { font-family: ${palette.headingFont}; font-size: 31px; margin: 0 0 12px; line-height: 1.18; font-weight: 700; color: #0f172a; }
-    .subtitle { font-size: 14px; color: #475569; margin-bottom: 36px; }
-    .cover-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 28px; border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 20px 22px; }
-    .cover-item dt { font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin: 0 0 3px; }
-    .cover-item dd { font-size: 12px; font-weight: 600; color: #0f172a; margin: 0; }
-    .cover-footer { border-top: 1px solid #cbd5e1; padding-top: 14px; display: flex; justify-content: space-between; align-items: baseline; font-size: 9.5px; color: #64748b; }
-    .cover-footer strong { color: #0f172a; }
     .toc { margin: 4px 0 18px; page-break-after: always; }
     .toc-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: ${palette.color}; margin-bottom: 12px; padding-bottom: 6px; border-bottom: 2px solid ${palette.color}; }
     .toc ol { list-style: none; padding: 0; margin: 0; }
@@ -463,7 +597,7 @@ export function buildPrintableProposalHtml(
     .pill-partial { background: #fffbeb; color: #92400e; }
     .pill-gap, .pill-fail { background: #fef2f2; color: #991b1b; }
     .pill-unverified, .pill-unreviewed { background: #f1f5f9; color: #334155; }
-    @media print { body { padding: 0; } .no-print { display: none; } }
+    @media print { body { max-width: none; padding: 0; margin: 0; } .no-print { display: none; } }
     .no-print { margin-bottom: 18px; }
     .no-print button { background: ${palette.color}; color: #ffffff; border: 0; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
   </style>
@@ -471,26 +605,25 @@ export function buildPrintableProposalHtml(
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
   <div class="cover">
-    <div class="cover-main">
-      <div class="eyebrow">Request for Proposal Response</div>
-      <h1>${escapeHtml(rfp.title)}</h1>
-      <div class="subtitle">Prepared for <strong>${escapeHtml(rfp.issuer ?? "Issuing Agency")}</strong></div>
-      <dl class="cover-grid">
-        <div class="cover-item"><dt>Submission Due</dt><dd>${escapeHtml(rfp.dueDate ?? "TBD")}</dd></div>
-        <div class="cover-item"><dt>Q&amp;A Deadline</dt><dd>${escapeHtml(rfp.qaDeadline ?? "—")}</dd></div>
-        <div class="cover-item"><dt>Region</dt><dd>${escapeHtml(rfp.region ?? "—")}</dd></div>
-        <div class="cover-item"><dt>Requirements Mapped</dt><dd>${rfp.requirementsTotal > 0 ? `${rfp.requirementsCovered}/${rfp.requirementsTotal} meets` : "—"}</dd></div>
-        ${
-          clean
-            ? `<div class="cover-item"><dt>Document Volume</dt><dd>${tocEntries.length} sections &amp; attachments</dd></div>`
-            : `<div class="cover-item"><dt>Draft Status</dt><dd>${escapeHtml(statusLine)}</dd></div>`
-        }
-        <div class="cover-item"><dt>Prepared Date</dt><dd>${new Date().toISOString().slice(0, 10)}</dd></div>
-      </dl>
+    <div class="cover-top">
+      <div class="cover-meta">${escapeHtml(coverMetaLeft)}</div>
+      ${coverBrandMark}
     </div>
-    <div class="cover-footer">
-      <span><strong>Solicitation:</strong> ${escapeHtml(rfp.title)}</span>
-      <span>${clean ? "Formal Proposal Submission" : "Working Draft — Review Before Submission"}</span>
+    <div class="cover-center">
+      <div class="cover-eyebrow">${clean ? "FORMAL SUBMISSION  ·  VOLUME 01" : escapeHtml(statusLine.toUpperCase())}</div>
+      <h1>${escapeHtml(volumeTitle)}</h1>
+      <div class="cover-rule"></div>
+      <div class="cover-project">${escapeHtml(rfp.title)}</div>
+      <div class="cover-for">Prepared for <strong>${escapeHtml(rfp.issuer ?? "Issuing Agency")}</strong>${coverRegion ? ` &nbsp;/&nbsp; ${escapeHtml(coverRegion)}` : ""}</div>
+      <div class="cover-eval-note">For proposal evaluation only</div>
+      ${coverContact ? `<div class="cover-contact">${escapeHtml(coverContact)}</div>` : ""}
+    </div>
+    ${buildCoverWavesSvg(palette.coverBg, palette.coverAccent, palette.coverLine)}
+    <div class="cover-bottom">
+      <div class="cover-footer">
+        <strong>${escapeHtml(coverFooterLeft)}</strong>
+        <span>${escapeHtml(coverDate)}</span>
+      </div>
     </div>
   </div>
   ${

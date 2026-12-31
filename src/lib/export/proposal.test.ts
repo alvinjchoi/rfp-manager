@@ -177,8 +177,21 @@ describe("proposal exporters", () => {
 
     const cleanHtml = buildPrintableProposalHtml(rfp, complex, false, "executive", {
       clean: true,
+      volumeTitle: "TECHNICAL PROPOSAL",
+      brand: {
+        companyName: "Northstar Civic",
+        contactName: "Jane Doe",
+        contactEmail: "hello@northstar.example",
+        address: "100 Main St",
+        logoDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      },
     });
     expect(cleanHtml).not.toContain("Draft review note:");
     expect(cleanHtml).not.toContain("open item(s)");
+    expect(cleanHtml).toContain("TECHNICAL PROPOSAL");
+    expect(cleanHtml).toContain("data:image/png;base64,iVBORw0KGgo=");
+    expect(cleanHtml).toContain("Jane Doe");
+    expect(cleanHtml).toContain("NORTHSTAR CIVIC  /  PROPOSAL");
+    expect(cleanHtml).not.toContain("🇺🇸");
   });
 });
