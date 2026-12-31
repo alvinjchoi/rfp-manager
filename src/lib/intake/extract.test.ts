@@ -267,3 +267,17 @@ describe("complete solicitation intake", () => {
     expect(inferMaxPages("Response limited to 1 page.")).toBe(1);
   });
 });
+
+it("does not select a conflicting deadline from an earlier chunk or heuristic", async () => {
+  const generateJson = vi.fn().mockImplementation((prompt, schema) => schema.parse({
+    title: "Agency portal",
+    dueDate: prompt.messages[1].content.includes("Extension notice") ? "2027-01-25" : "2027-01-15",
+    requirements: ["Support district login"],
+  }));
+  const result = await extractRfpDraftFromFetchedPage({
+    ...baseFetched,
+    text: "Proposals are due by January 15, 2027. " + "Solicitation text. ".repeat(1600) + "Extension notice",
+  }, {client: {provider:"gemini", model:"mock", generateText:vi.fn(), generateJson}});
+  expect(result.warning).toContain("2027-01-25");
+  expect(result.draft.dueDate).toBeNull();
+});

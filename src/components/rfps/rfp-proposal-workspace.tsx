@@ -1087,6 +1087,14 @@ export function RfpProposalWorkspace({
     }
   }
 
+  const responseTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const section of sections) {
+      if (section.requirementId && !section.excluded) titles.set(section.requirementId, section.title);
+    }
+    return titles;
+  }, [sections]);
+
   const fitVerdict = (() => {
     if (rfp.requirementsTotal === 0) return "No requirements to check";
     const ratio = rfp.requirementsCovered / rfp.requirementsTotal;
@@ -1418,10 +1426,14 @@ export function RfpProposalWorkspace({
                   <ul className="space-y-5">
                     {rfp.requirements.map((req) => {
                       const expanded = expandedReqId === req.id;
+                      const title = responseTitles.get(req.id);
+                      const shortTitle = title?.startsWith(req.refCode + " · ") && title.length < req.text.length
+                        ? title : null;
                       return (
                         <li key={req.id}>
                           <button
                             type="button"
+                            aria-expanded={expanded}
                             onClick={() =>
                               setExpandedReqId((prev) =>
                                 prev === req.id ? null : req.id,
@@ -1434,8 +1446,9 @@ export function RfpProposalWorkspace({
                             </div>
                             <div className="min-w-0 space-y-1">
                               <p className="text-[13.5px] font-semibold leading-snug text-[var(--ink)]">
-                                {req.text}
+                                {shortTitle ?? req.text}
                               </p>
+                              {expanded && shortTitle && <p className="text-[13px]">{req.text}</p>}
                               {req.matchNote ? (
                                 <p
                                   className={`text-[12.5px] leading-snug text-[var(--muted)] ${

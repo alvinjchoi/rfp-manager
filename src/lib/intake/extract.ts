@@ -406,13 +406,16 @@ export async function extractRfpDraftFromFetchedPage(
     }
 
     let warning: string | null = null;
+    let dateConflicts;
     if (longDocument) {
       const { extractAllRequirementsFromDocumentText } = await import("./chunked-extract");
       const full = await extractAllRequirementsFromDocumentText(source, {
         client,
         title: extracted.title ?? fetched.title,
+        initialDates: extracted,
       });
       warning = full.warning;
+      dateConflicts = full.dateConflicts;
       extracted = {
         ...extracted,
         summary: extracted.summary ?? full.summary,
@@ -461,9 +464,9 @@ export async function extractRfpDraftFromFetchedPage(
         title: extracted.title || baseDraft.title,
         issuer: extracted.issuer ?? baseDraft.issuer,
         region: extracted.region ?? null,
-        dueDate: normalizeIsoDate(extracted.dueDate) ?? baseDraft.dueDate,
+        dueDate: dateConflicts?.bid ? null : normalizeIsoDate(extracted.dueDate) ?? baseDraft.dueDate,
         qaDeadline:
-          normalizeIsoDate(extracted.qaDeadline) ?? baseDraft.qaDeadline,
+          dateConflicts?.questions ? null : normalizeIsoDate(extracted.qaDeadline) ?? baseDraft.qaDeadline,
         summary: extracted.summary ?? baseDraft.summary,
         nextAction: warning ? "Review source" : extracted.nextAction ?? "Finish draft",
         rfpSize: resolvedSize,

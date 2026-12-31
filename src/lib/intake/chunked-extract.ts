@@ -79,6 +79,7 @@ export async function extractAllRequirementsFromDocumentText(
     title?: string;
     llmConfig?: LlmConfig;
     client?: LlmClient;
+    initialDates?: { dueDate?: string | null; qaDeadline?: string | null };
   },
 ): Promise<{
   requirements: ExtractedRfpDraft["requirements"];
@@ -87,6 +88,7 @@ export async function extractAllRequirementsFromDocumentText(
   summary: string | null;
   rfpSize: "small" | "medium" | "large";
   maxPages: number | null;
+  dateConflicts?: { bid: boolean; questions: boolean };
   chunksProcessed: number;
   usedLlm: boolean;
   warning: string | null;
@@ -134,8 +136,15 @@ export async function extractAllRequirementsFromDocumentText(
   const seenText = new Set<string>();
   const seenCodes = new Set<string>();
   const merged: ExtractedRfpDraft["requirements"] = [];
-  let dueDate: string | null = null;
-  let qaDeadline: string | null = null;
+  const bidDates = new Set<string>();
+  const questionDates = new Set<string>();
+  function collectDates(dates: { dueDate?: string | null; qaDeadline?: string | null }) {
+    const bid = normalizeIsoDate(dates.dueDate);
+    const questions = normalizeIsoDate(dates.qaDeadline);
+    if (bid) bidDates.add(bid);
+    if (questions) questionDates.add(questions);
+  }
+  if (options?.initialDates) collectDates(options.initialDates);
   let summary: string | null = null;
   let detectedSize: "small" | "medium" | "large" | null = null;
   let detectedMaxPages: number | null = heuristicMaxPages;
@@ -181,8 +190,7 @@ export async function extractAllRequirementsFromDocumentText(
     }
 
     if (!parsed) continue;
-    if (!dueDate) dueDate = normalizeIsoDate(parsed.dueDate);
-    if (!qaDeadline) qaDeadline = normalizeIsoDate(parsed.qaDeadline);
+    collectDates(parsed);
     if (!summary && parsed.summary?.trim()) summary = parsed.summary.trim().slice(0, 1200);
     if (!detectedMaxPages && parsed.maxPages) detectedMaxPages = parsed.maxPages;
     if (
@@ -214,10 +222,16 @@ export async function extractAllRequirementsFromDocumentText(
     }
   }
 
+  function resolveDate(dates: Set<string>, label: string) {
+    if (dates.size <= 1) return dates.values().next().value ?? null;
+    warnings.unshift(`Check conflicting ${label} deadlines: ${[...dates].join(", ")}.`);
+    return null;
+  }
   return {
     requirements: merged,
-    dueDate,
-    qaDeadline,
+    dueDate: resolveDate(bidDates, "bid"),
+    qaDeadline: resolveDate(questionDates, "Q&A"),
+    dateConflicts: {bid: bidDates.size > 1, questions: questionDates.size > 1},
     summary,
     rfpSize:
       detectedSize ??
