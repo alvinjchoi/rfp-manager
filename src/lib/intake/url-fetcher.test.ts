@@ -203,3 +203,15 @@ describe("url-fetcher", () => {
     }
   });
 });
+
+it("retains late clauses and makes over-limit truncation explicit", async () => {
+  const fetchText = (text: string) => fetchRfpUrl("https://example.org/tender", {
+    fetchFn: vi.fn().mockResolvedValue(new Response(text, { headers: { "Content-Type": "text/plain" } })),
+  });
+  const complete = await fetchText("a".repeat(50_000) + "Final deadline");
+  expect(complete.text.endsWith("Final deadline")).toBe(true);
+  const capped = await fetchText("a".repeat(500_001));
+  expect(capped.status).toBe("partial");
+  expect(capped.text).toHaveLength(500_000);
+  expect(capped.note).toMatch(/truncated/i);
+});

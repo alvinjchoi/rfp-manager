@@ -38,6 +38,7 @@ It runs for one team on a single container: SQLite (`WAL` + `FTS5`), uploaded PD
 - **Inline editing and themes:** Edit sections directly on the paper canvas with a floating section toolbar (`Edit`, `Details`, `Regenerate`, `Ask AI`, `Leave out`, move up/down), persisted section order and exclusions in SQLite, `Undo`, Markdown tables, and three themes (`Government RFP`, `Classic serif`, `Technical`).
 - **Ask / Change assistant:** Grounded bottom composer for asking questions about requirements/gaps or rewriting the active section with citations preserved.
 - **PDF and matrix exports:** Download Chromium-rendered PDFs (cover page, dotted-leader table of contents, running headers with page numbers, Attachment A Requirements Traceability Matrix, plus auto-merged library PDFs), standalone Markdown, or CSV/Markdown matrices with formula-injection protection.
+- **Proposal review and submission:** Use **Review issues** to locate missing answers, verify evidence and check the requirements matrix. The editor preserves the original working text. Review PDFs are marked Draft and replace instructions with “Pending review.” Use `draft=1` for review copies. Submission PDF and print requests (including `clean=1`) return HTTP 422 for incomplete proposals, even for a single volume. The renderer resolves the contents from actual PDF destinations and checks the page numbers again before download. Review prices, claims and attachments manually before sending.
 - **Submitted PDF archive:** Store finalized portal-submitted PDFs per opportunity and access them from the **Source** tab or header menu without replacing the editable proposal workspace.
 - **Pipeline tracking:** List and board views across `Intake`, `Go / No-Go`, `Drafting`, `Review`, `Submitted`, `Won`, and `Lost`, with fit rings, due dates, next-step notes, and a Dossier-style stage pill dropdown.
 
@@ -139,6 +140,14 @@ deploy/
   browser-fetcher/     # Optional SSRF-guarded Playwright sidecar (/fetch and /pdf)
   tailscale-serve.json # Optional Tailscale HTTPS serve config
 ```
+
+## Draft and submission safeguards
+
+- **Regeneration** preserves manual edits and imported sections. Sections outside the new outline remain available as excluded items. A failed generation leaves the previous draft intact.
+- **Original PDFs** stay separate from the editable text. A new text-based PDF can populate an empty draft. Check the original for layout, tables and images.
+- **Review** open issues before submitting. The server checks the final PDF against the recorded page limit, counting all pages in the requested file. Confirm any volume exemptions with the issuer.
+- **Model settings** reuse a stored key only for the same provider and base URL. Changing endpoints requires supplying the intended credentials.
+- **Board order** within a lane is stored in the current browser. Stage changes are shared through the database.
 
 ## Known limitations
 

@@ -30,6 +30,7 @@ describe("LLM adapters", () => {
     expect(text).toBe("READY");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
+    expect(init?.redirect).toBe("error");
     expect(url).toBe("http://localhost:11434/v1/chat/completions");
     const headers = init?.headers as Record<string, string>;
     expect(headers.authorization).toBeUndefined();
@@ -66,6 +67,7 @@ describe("LLM adapters", () => {
 
     expect(parsed).toEqual({ score: 92 });
     const [url, init] = fetchMock.mock.calls[0]!;
+    expect(init?.redirect).toBe("error");
     expect(url).toBe("https://api.anthropic.com/v1/messages");
     const headers = init?.headers as Record<string, string>;
     expect(headers["x-api-key"]).toBe("sk-ant-test");
@@ -109,6 +111,7 @@ describe("LLM adapters", () => {
 
     expect(text).toBe("READY");
     const [url, init] = fetchMock.mock.calls[0]!;
+    expect(init?.redirect).toBe("error");
     expect(url).toBe(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
     );

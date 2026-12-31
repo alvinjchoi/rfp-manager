@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Briefcase,
   CheckCircle2,
@@ -29,6 +29,8 @@ import {
   type RfpListItem,
   type RfpStageCounts,
 } from "@/lib/rfps/types";
+import { emptyMatchLabel } from "@/lib/intake/status";
+import { boardKey, orderLane, parseOrder, readOrder, subscribeOrder } from "./board-order";
 import { RfpBoard } from "./rfp-board";
 
 interface RfpsWorkspaceProps {
@@ -49,6 +51,7 @@ function getHostname(url: string | null): string | null {
 }
 
 function getShortNextStepLabel(item: RfpListItem): string {
+  if (!item.requirementsTotal && item.stage === "drafting") return "Review source";
   const custom = item.nextAction?.trim();
   if (custom && custom.length <= 16 && custom.split(/\s+/).length <= 3) {
     return custom;
@@ -72,11 +75,12 @@ function getShortNextStepLabel(item: RfpListItem): string {
   }
 }
 
-function MatchRing({ covered, total }: { covered: number; total: number }) {
+function MatchRing({ item }: { item: RfpListItem }) {
+  const { requirementsCovered: covered, requirementsTotal: total } = item;
   if (total === 0) {
     return (
-      <span className="inline-block max-w-[4.5rem] text-xs leading-tight text-[var(--muted)]">
-        Not matched
+      <span title={item.fetchNote ?? undefined} className="text-xs leading-tight text-[var(--muted)]">
+        {emptyMatchLabel(item.fetchStatus)}
       </span>
     );
   }
@@ -233,15 +237,23 @@ export function RfpsWorkspace({
     router.replace(qs ? `/rfps?${qs}` : "/rfps", { scroll: false });
   }
 
+  const savedOrder = useSyncExternalStore(subscribeOrder, readOrder, () => "");
+  const boardRows = useMemo(() => {
+    const order = parseOrder(savedOrder);
+    return RFP_STAGES.reduce((rows, stage) =>
+      order[stage] ? orderLane(rows, stage, order[stage]) : rows, filteredRfps);
+  }, [filteredRfps, savedOrder]);
+
   function handleReorderStage(stage: RfpStage, orderedIds: string[]) {
-    setRfps((current) => {
-      const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
-      const inStage = current
-        .filter((item) => item.stage === stage)
-        .sort((a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999));
-      let idx = 0;
-      return current.map((item) => (item.stage === stage ? inStage[idx++]! : item));
-    });
+    const order = parseOrder(readOrder());
+    const lane = orderLane(rfps.filter(row => row.stage === stage), stage, order[stage] ?? []);
+    order[stage] = orderLane(lane, stage, orderedIds).map(row => row.id);
+    try {
+      window.localStorage.setItem(boardKey, JSON.stringify(order));
+      window.dispatchEvent(new Event(boardKey));
+    } catch {
+      setBanner({ tone: "error", text: "Could not save card order. Enable browser storage and retry." });
+    }
   }
 
   async function handleQuickAdd(event: React.FormEvent<HTMLFormElement>) {
@@ -257,7 +269,7 @@ export function RfpsWorkspace({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           url,
-          stage: initialStage ?? "drafting",
+          stage: "drafting",
         }),
       });
       const data = (await res.json()) as {
@@ -273,17 +285,7 @@ export function RfpsWorkspace({
       }
 
       setQuickUrl("");
-      const statusSuffix =
-        data.rfp.fetchStatus === "ok"
-          ? data.usedLlm
-            ? "Extracted with LLM."
-            : "Metadata fetched from page."
-          : "Saved as draft for tracking.";
-      setBanner({
-        tone: "ok",
-        text: `Added "${data.rfp.title}". ${statusSuffix}`,
-      });
-      await reloadList();
+      router.push(`/rfps/${encodeURIComponent(data.rfp.id)}`);
     } catch (error) {
       setBanner({
         tone: "error",
@@ -330,10 +332,9 @@ export function RfpsWorkspace({
             data.issues?.[0]?.message ?? data.error ?? "Could not add link",
           );
         }
-        setBanner({
-          tone: "ok",
-          text: `Added "${data.rfp.title}" to ${RFP_STAGE_META[data.rfp.stage].label}.`,
-        });
+        setNewModalOpen(false);
+        router.push(`/rfps/${encodeURIComponent(data.rfp.id)}`);
+        return;
       } else {
         const res = await fetch("/api/rfps/from-url", {
           method: "POST",
@@ -341,15 +342,16 @@ export function RfpsWorkspace({
           body: JSON.stringify({ urls, stage: newStage }),
         });
         const data = (await res.json()) as {
-          results?: Array<{ ok: boolean }>;
+          results?: Array<{ ok: boolean; warning?: string | null }>;
           error?: string;
         };
         if (!res.ok) throw new Error(data.error ?? "Bulk import failed");
         const okCount = (data.results ?? []).filter((r) => r.ok).length;
         const failCount = (data.results ?? []).length - okCount;
+        const warnings = data.results?.filter(r => r.ok && r.warning).length ?? 0;
         setBanner({
           tone: okCount > 0 ? "ok" : "error",
-          text: `Imported ${okCount} link(s)${failCount > 0 ? ` (${failCount} failed)` : ""}.`,
+          text: `Imported ${okCount} link(s)${failCount > 0 ? ` (${failCount} failed)` : ""}.${warnings ? ` Review source for ${warnings}.` : ""}`,
         });
       }
 
@@ -803,10 +805,7 @@ export function RfpsWorkspace({
                       {item.dueDate || "–"}
                     </td>
                     <td className="px-3 py-4">
-                      <MatchRing
-                        covered={item.requirementsCovered}
-                        total={item.requirementsTotal}
-                      />
+                      <MatchRing item={item} />
                     </td>
                     <td className="px-3 py-4 text-xs text-[var(--muted)]">
                       {docsText}
@@ -921,7 +920,7 @@ export function RfpsWorkspace({
         </div>
       ) : (
         <RfpBoard
-          rows={filteredRfps}
+          rows={boardRows}
           highlightStage={initialStage}
           onMoveStage={(id, to) => void moveStage(id, to)}
           onReorderStage={handleReorderStage}
@@ -1104,10 +1103,7 @@ export function RfpsWorkspace({
                       <span className="text-xs font-medium text-[var(--muted)]">
                         {RFP_STAGE_META[selectedDetail.stage].label}
                       </span>
-                      <MatchRing
-                        covered={selectedDetail.requirementsCovered}
-                        total={selectedDetail.requirementsTotal}
-                      />
+                      <MatchRing item={selectedDetail} />
                     </div>
                     <h2 className="font-serif text-2xl font-medium leading-tight">
                       {selectedDetail.title}

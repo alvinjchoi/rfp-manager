@@ -1,3 +1,4 @@
+import { getRfpById } from "@/lib/rfps/repository";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiAuth } from "@/lib/auth/server";
@@ -46,7 +47,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   const sections = listProposalSections(id);
   return NextResponse.json({
     section,
-    readiness: getExportReadiness(sections),
+    readiness: getExportReadiness(sections, getRfpById(id) ?? undefined),
   });
 }
 
@@ -63,6 +64,6 @@ export async function DELETE(_request: NextRequest, context: RouteContext) {
   const sections = listProposalSections(id);
   return NextResponse.json({
     ok: true,
-    readiness: getExportReadiness(sections),
+    readiness: getExportReadiness(sections, getRfpById(id) ?? undefined),
   });
 }

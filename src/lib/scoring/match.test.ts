@@ -119,3 +119,27 @@ describe("scoreRfpRequirements", () => {
     expect(summary.gap).toBe(1);
   });
 });
+
+describe("scoring fallbacks", () => {
+  it("keeps earlier model decisions when one batch fails, labels fallback and avoids substring or numeric false positives", async () => {
+    const handle = createTestDb();
+    createFact({ code: "SEC-001", category: "security", title: "SOC 1",
+      content: "Social applications for a regional partner.", verified: true }, handle);
+    const rfp = createRfpRecord({ title: "Example", requirements: [
+      { text: "Secure portal" },
+      ...Array.from({ length: 42 }, (_, i) => ({ text: i % 2 ? "SOC 2" : "SOCIALS" })),
+    ] }, handle);
+    const generateJson = vi.fn().mockResolvedValueOnce({ matches: [
+      { requirementId: rfp.requirements[0]!.id, status: "partial", factCodes: ["SEC-001"], note: "Check portal scope." },
+    ] }).mockRejectedValue(new Error("model unavailable"));
+    const result = await scoreRfpRequirements(rfp.id, { handle, client: {
+      provider: "gemini", model: "mock", generateText: vi.fn(), generateJson,
+    } });
+    expect(generateJson.mock.calls.length).toBeGreaterThan(1);
+    expect(result.covered).toBe(0);
+    const rows = getRfpById(rfp.id, handle)!.requirements;
+    expect(rows[0]?.matchNote).toBe("Check portal scope.");
+    expect(rows.at(-1)?.matchNote).toMatch(/keyword/i);
+    expect(rows.at(-1)?.matchedFactCodes).toEqual([]);
+  });
+});

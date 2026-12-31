@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CheckCircle2, Loader2, PlugZap, RefreshCw, XCircle } from "lucide-react";
+import { DEFAULT_BASE_URLS, sameEndpoint } from "@/lib/llm/endpoints";
 import type { PublicLlmSettings } from "@/lib/llm/settings";
 import type { LlmProviderId } from "@/lib/llm/types";
 import { ModelSelect, type ModelOption } from "./model-select";
@@ -15,7 +16,6 @@ const PROVIDER_META: Record<
   {
     title: string;
     subtitle: string;
-    defaultBaseUrl: string;
     modelPlaceholder: string;
     requiresApiKey: boolean;
   }
@@ -23,21 +23,18 @@ const PROVIDER_META: Record<
   openai_compatible: {
     title: "OpenAI-Compatible",
     subtitle: "Ollama, LM Studio, vLLM, OpenRouter, or OpenAI",
-    defaultBaseUrl: "http://localhost:11434/v1",
     modelPlaceholder: "llama3.1:8b or gpt-4.1-mini",
     requiresApiKey: false,
   },
   anthropic: {
     title: "Anthropic Claude",
     subtitle: "Native Messages API",
-    defaultBaseUrl: "https://api.anthropic.com",
     modelPlaceholder: "claude-sonnet-4-20250514",
     requiresApiKey: true,
   },
   gemini: {
     title: "Google Gemini",
     subtitle: "Native Gemini API",
-    defaultBaseUrl: "https://generativelanguage.googleapis.com",
     modelPlaceholder: "gemini-3.8-flash or gemini-4-neon",
     requiresApiKey: true,
   },
@@ -78,7 +75,7 @@ function isModelMismatchedForPreset(model: string, presetLabel: string): boolean
   const trimmed = model.trim().toLowerCase();
   if (!trimmed) return true;
   if (presetLabel === "OpenAI") {
-    return trimmed.startsWith("gemini-") || trimmed.startsWith("claude-") || trimmed.includes(":");
+    return trimmed.startsWith("gemini-") || trimmed.startsWith("claude-") || trimmed.includes(":") || trimmed.includes("/");
   }
   if (presetLabel === "Ollama") {
     return trimmed.startsWith("gemini-") || trimmed.startsWith("claude-") || trimmed.startsWith("gpt-");
@@ -106,7 +103,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
     initialSettings.provider,
   );
   const [baseUrl, setBaseUrl] = useState(
-    initialSettings.baseUrl || PROVIDER_META[initialSettings.provider].defaultBaseUrl,
+    initialSettings.baseUrl || DEFAULT_BASE_URLS[initialSettings.provider],
   );
   const [model, setModel] = useState(initialSettings.model);
   const [apiKey, setApiKey] = useState("");
@@ -123,33 +120,63 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
   const [testResult, setTestResult] = useState<TestResult | null>(null);
 
   const meta = PROVIDER_META[provider];
-  const hasSavedKey = saved.provider === provider && saved.hasApiKey;
+  const presets = provider === "gemini"
+    ? GEMINI_MODEL_PRESETS
+    : provider === "anthropic"
+      ? ANTHROPIC_MODEL_PRESETS
+      : sameEndpoint({ provider, baseUrl }, { provider: "openai_compatible" })
+        ? OPENAI_MODEL_PRESETS
+        : [];
+  const hasSavedKey = saved.hasApiKey && sameEndpoint(saved, { provider, baseUrl });
   const showConnectedKey = hasSavedKey && !editingApiKey && !clearApiKey;
+  const activeRequest = useRef<AbortController | null>(null);
+  const busy = saving || testing || loadingModels;
+  const replacingWithoutKey = editingApiKey && !apiKey.trim();
 
-  function selectProvider(nextProvider: LlmProviderId) {
-    setProvider(nextProvider);
-    setBaseUrl(
-      saved.provider === nextProvider && saved.baseUrl
-        ? saved.baseUrl
-        : PROVIDER_META[nextProvider].defaultBaseUrl,
-    );
-    setModel(saved.provider === nextProvider ? saved.model : "");
-    setFetchedModels([]);
-    setModelsError(null);
-    setApiKey("");
-    setEditingApiKey(false);
-    setClearApiKey(false);
+  function invalidateConnection(resetModels = false) {
+    activeRequest.current?.abort();
+    setLoadingModels(false);
+    setTesting(false);
     setSaveMessage(null);
     setFormError(null);
     setTestResult(null);
+    setModelsError(null);
+    if (resetModels) setFetchedModels([]);
+  }
+
+  function changeSource(nextProvider: LlmProviderId, nextUrl: string, defaultModel = "") {
+    invalidateConnection(true);
+    setProvider(nextProvider);
+    setBaseUrl(nextUrl);
+    const destination = { provider: nextProvider, baseUrl: nextUrl };
+    if (!sameEndpoint({ provider, baseUrl }, destination)) {
+      setApiKey("");
+      setEditingApiKey(false);
+      setClearApiKey(false);
+      setModel(sameEndpoint(saved, destination) ? saved.model : defaultModel);
+    }
+  }
+
+  function selectProvider(nextProvider: LlmProviderId) {
+    if (provider === nextProvider) return;
+    const url = nextProvider === saved.provider ? saved.baseUrl : "";
+    changeSource(nextProvider, url || DEFAULT_BASE_URLS[nextProvider]);
+  }
+
+  function selectModel(nextModel: string) {
+    invalidateConnection();
+    setModel(nextModel);
   }
 
   async function handleFetchModels() {
+    const request = new AbortController();
+    activeRequest.current = request;
     setLoadingModels(true);
     setModelsError(null);
     try {
       const res = await fetch("/api/settings/llm/models", {
         method: "POST",
+        signal: request.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(buildPayload()),
       });
@@ -159,6 +186,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
         hint?: string;
         error?: string;
       };
+      if (request.signal.aborted) return;
       if (!res.ok || !data.ok || !data.models) {
         throw new Error(
           [data.hint, data.error].filter(Boolean).join(" — ") ||
@@ -166,18 +194,17 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
         );
       }
       setFetchedModels(data.models);
-      if (
-        data.models.length > 0 &&
-        !data.models.some((m) => m.id === model.trim())
-      ) {
-        setModel(data.models[0]!.id);
+      if (!model.trim() && data.models[0]) setModel(data.models[0].id);
+      if (data.models.length === 0) {
+        setModelsError("No compatible models returned. Enter a model ID manually.");
       }
     } catch (error) {
+      if (request.signal.aborted) return;
       setModelsError(
         error instanceof Error ? error.message : "Failed to fetch models.",
       );
     } finally {
-      setLoadingModels(false);
+      if (!request.signal.aborted) setLoadingModels(false);
     }
   }
 
@@ -193,6 +220,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
 
   async function handleSave(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || replacingWithoutKey) return;
     setSaving(true);
     setSaveMessage(null);
     setFormError(null);
@@ -228,6 +256,8 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
   }
 
   async function handleTest() {
+    const request = new AbortController();
+    activeRequest.current = request;
     setTesting(true);
     setTestResult(null);
     setFormError(null);
@@ -235,25 +265,28 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
     try {
       const res = await fetch("/api/settings/llm/test", {
         method: "POST",
+        signal: request.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(buildPayload()),
       });
       const data = (await res.json()) as TestResult;
-      setTestResult(data);
+      if (!request.signal.aborted) setTestResult(data);
     } catch (error) {
+      if (request.signal.aborted) return;
       setTestResult({
         ok: false,
         error:
           error instanceof Error ? error.message : "Connection test failed.",
       });
     } finally {
-      setTesting(false);
+      if (!request.signal.aborted) setTesting(false);
     }
   }
 
   return (
     <form
       onSubmit={(event) => void handleSave(event)}
+      inert={saving}
       className="space-y-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -266,7 +299,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
             </span>
           </p>
         </div>
-        {saved.hasApiKey ? (
+        {showConnectedKey ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-xs text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
             <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
             {testResult?.ok ? "Connected" : "Key stored"}: {saved.apiKeyHint}
@@ -311,16 +344,10 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                     key={preset.label}
                     type="button"
                     onClick={() => {
-                      setBaseUrl(preset.baseUrl);
-                      setFetchedModels([]);
-                      setModelsError(null);
-                      if (
-                        preset.defaultModel &&
-                        isModelMismatchedForPreset(model, preset.label)
-                      ) {
+                      changeSource(provider, preset.baseUrl, preset.defaultModel);
+                      if (preset.defaultModel && isModelMismatchedForPreset(model, preset.label)) {
                         setModel(preset.defaultModel);
                       }
-                      setTestResult(null);
                     }}
                     className="rounded border border-zinc-200 px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
                   >
@@ -334,8 +361,9 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
             id="llm-base-url"
             type="url"
             value={baseUrl}
-            onChange={(event) => setBaseUrl(event.target.value)}
-            placeholder={meta.defaultBaseUrl}
+            required
+            onChange={(event) => changeSource(provider, event.target.value)}
+            placeholder={DEFAULT_BASE_URLS[provider]}
             className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
           />
         </div>
@@ -346,45 +374,20 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
               Model Name
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
-              {provider === "gemini" ? (
-                GEMINI_MODEL_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setModel(preset)}
-                    className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  >
-                    {preset}
-                  </button>
-                ))
-              ) : provider === "openai_compatible" &&
-                baseUrl.includes("api.openai.com") ? (
-                OPENAI_MODEL_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setModel(preset)}
-                    className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  >
-                    {preset}
-                  </button>
-                ))
-              ) : provider === "anthropic" ? (
-                ANTHROPIC_MODEL_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setModel(preset)}
-                    className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  >
-                    {preset}
-                  </button>
-                ))
-              ) : null}
+              {presets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => selectModel(preset)}
+                  className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                >
+                  {preset}
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => void handleFetchModels()}
-                disabled={loadingModels || !baseUrl.trim()}
+                disabled={busy || !baseUrl.trim() || replacingWithoutKey}
                 className="inline-flex items-center gap-1 rounded border border-zinc-300 bg-zinc-50 px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
                 <RefreshCw
@@ -398,24 +401,14 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
             <p className="text-xs text-red-600 dark:text-red-400">{modelsError}</p>
           ) : null}
           <ModelSelect
+            key={provider + baseUrl}
             id="llm-model-name"
             value={model}
-            onChange={(nextModel) => {
-              setModel(nextModel);
-              setTestResult(null);
-            }}
+            onChange={selectModel}
             options={
               fetchedModels.length > 0
                 ? fetchedModels
-                : (provider === "gemini"
-                    ? GEMINI_MODEL_PRESETS
-                    : provider === "openai_compatible" &&
-                        baseUrl.includes("api.openai.com")
-                      ? OPENAI_MODEL_PRESETS
-                      : provider === "anthropic"
-                        ? ANTHROPIC_MODEL_PRESETS
-                        : []
-                  ).map((preset) => ({ id: preset, label: preset }))
+                : presets.map((preset) => ({ id: preset, label: preset }))
             }
             placeholder={meta.modelPlaceholder}
             groupLabel={
@@ -431,6 +424,11 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
               {meta.requiresApiKey ? "(required)" : "(optional for local models)"}
             </span>
           </label>
+          {saved.hasApiKey && !hasSavedKey ? (
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              Your saved key belongs to another endpoint. Saving here replaces the previous settings.
+            </p>
+          ) : null}
           {showConnectedKey ? (
             <div className="flex h-10 items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 dark:border-emerald-900/70 dark:bg-emerald-950/30">
               <div className="flex min-w-0 items-center gap-2">
@@ -449,6 +447,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    invalidateConnection(true);
                     setEditingApiKey(true);
                     setApiKey("");
                   }}
@@ -459,9 +458,9 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    invalidateConnection(true);
                     setClearApiKey(true);
                     setApiKey("");
-                    setTestResult(null);
                   }}
                   className="rounded-md px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                 >
@@ -476,7 +475,10 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
               </span>
               <button
                 type="button"
-                onClick={() => setClearApiKey(false)}
+                onClick={() => {
+                  invalidateConnection(true);
+                  setClearApiKey(false);
+                }}
                 className="shrink-0 rounded-md border border-amber-300 bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 dark:border-amber-800 dark:text-amber-200"
               >
                 Undo
@@ -490,6 +492,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                 autoFocus={editingApiKey}
                 value={apiKey}
                 onChange={(event) => {
+                  invalidateConnection(true);
                   setApiKey(event.target.value);
                   if (event.target.value) setClearApiKey(false);
                 }}
@@ -505,6 +508,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    invalidateConnection(true);
                     setEditingApiKey(false);
                     setApiKey("");
                   }}
@@ -575,7 +579,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
         <button
           type="button"
           onClick={() => void handleTest()}
-          disabled={testing || !model.trim()}
+          disabled={busy || !model.trim() || !baseUrl.trim() || replacingWithoutKey}
           className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           {testing ? (
@@ -587,7 +591,7 @@ export function LlmSettingsForm({ initialSettings }: LlmSettingsFormProps) {
         </button>
         <button
           type="submit"
-          disabled={saving}
+          disabled={busy || replacingWithoutKey}
           className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
         >
           {saving ? "Saving..." : "Save Settings"}

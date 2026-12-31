@@ -26,8 +26,8 @@ export interface ParsedProviderError {
   type?: string;
 }
 
-export function parseProviderErrorBody(raw: string): ParsedProviderError {
-  const trimmed = raw.trim();
+export function parseProviderErrorBody(raw: string, key?: string): ParsedProviderError {
+  const trimmed = (key ? raw.replaceAll(key, "[redacted]") : raw).trim();
   if (!trimmed) return { message: "" };
 
   try {

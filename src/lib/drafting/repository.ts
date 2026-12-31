@@ -3,6 +3,8 @@ import { and, asc, eq } from "drizzle-orm";
 import { getDatabase, type DatabaseHandle } from "@/db";
 import { proposalSections, type SectionKind } from "@/db/schema";
 import { listFacts } from "@/lib/facts/repository";
+import { getRfpById } from "@/lib/rfps/repository";
+import type { RfpDetail } from "@/lib/rfps/types";
 import { validateDraftMarkdown } from "./validator";
 
 export interface ProposalSectionRecord {
@@ -61,94 +63,74 @@ export function listProposalSections(
   return rows.map((row) => hydrateSection(row, allFacts));
 }
 
-export function createOrReplaceSection(
-  input: {
-    rfpId: string;
-    requirementId?: string | null;
-    kind: SectionKind;
-    title: string;
-    bodyMarkdown: string;
-    sortOrder: number;
-  },
-  handle: DatabaseHandle = getDatabase(),
-): ProposalSectionRecord {
-  const allFacts = listFacts({}, handle);
-  const validation = validateDraftMarkdown(input.bodyMarkdown, allFacts);
-  const now = Date.now();
+type SectionSlot = Pick<ProposalSectionRecord, "kind" | "title" | "requirementId">;
 
-  const existing = input.requirementId
-    ? handle.db
-        .select()
-        .from(proposalSections)
-        .where(
-          and(
-            eq(proposalSections.rfpId, input.rfpId),
-            eq(proposalSections.requirementId, input.requirementId),
-          ),
-        )
-        .get()
-    : input.kind === "executive_summary"
-      ? handle.db
-          .select()
-          .from(proposalSections)
-          .where(
-            and(
-              eq(proposalSections.rfpId, input.rfpId),
-              eq(proposalSections.kind, "executive_summary"),
-            ),
-          )
-          .get()
-      : handle.db
-          .select()
-          .from(proposalSections)
-          .where(
-            and(
-              eq(proposalSections.rfpId, input.rfpId),
-              eq(proposalSections.kind, input.kind),
-              eq(proposalSections.title, input.title),
-            ),
-          )
-          .get();
+export type DraftSection = SectionSlot & { bodyMarkdown: string };
 
-  const id = existing?.id ?? `sec_${crypto.randomUUID()}`;
-  if (existing) {
-    handle.db
-      .update(proposalSections)
-      .set({
-        title: input.title,
-        bodyMarkdown: input.bodyMarkdown,
+function slotKey(section: SectionSlot) {
+  if (section.kind === "section") return `section:${section.title}`;
+  if (section.kind === "requirement_answer") return `answer:${section.requirementId}`;
+  return section.kind;
+}
+
+// Read first, wait for provider calls outside SQLite, then commit the whole plan
+// only if the source and the user's edits still match this snapshot.
+export function startDraftRevision(rfp: RfpDetail, handle: DatabaseHandle) {
+  const read = () => handle.db.select().from(proposalSections)
+    .where(eq(proposalSections.rfpId, rfp.id)).orderBy(asc(proposalSections.id)).all();
+  const before = read();
+  const bySlot = new Map(before.map((row) => [slotKey(row), row]));
+  const commit = handle.sqlite.transaction((draft: DraftSection[]) => {
+    if (JSON.stringify(before) !== JSON.stringify(read()) ||
+        JSON.stringify(getRfpById(rfp.id, handle)) !== JSON.stringify(rfp)) {
+      throw new Error("The proposal or its source changed during generation. Reload and retry.");
+    }
+    const facts = listFacts({}, handle);
+    const used = new Set<string>();
+    const updatedAt = Date.now();
+    let preserved = 0;
+    let archived = 0;
+    for (const [sortOrder, section] of draft.entries()) {
+      const prior = bySlot.get(slotKey(section));
+      if (prior) used.add(prior.id);
+      if (prior?.manualEdit) {
+        handle.db.update(proposalSections).set({ sortOrder }).where(eq(proposalSections.id, prior.id)).run();
+        preserved++;
+        continue;
+      }
+      const validation = validateDraftMarkdown(section.bodyMarkdown, facts);
+      const values = {
+        ...section,
+        updatedAt,
+        sortOrder,
+        manualEdit: false,
         citedFactIdsJson: JSON.stringify(validation.citedFactIds),
         gapCount: validation.gapCount,
-        sortOrder: input.sortOrder,
-        updatedAt: now,
-      })
-      .where(eq(proposalSections.id, id))
-      .run();
-  } else {
-    handle.db
-      .insert(proposalSections)
-      .values({
-        id,
-        rfpId: input.rfpId,
-        requirementId: input.requirementId ?? null,
-        kind: input.kind,
-        title: input.title,
-        bodyMarkdown: input.bodyMarkdown,
-        citedFactIdsJson: JSON.stringify(validation.citedFactIds),
-        gapCount: validation.gapCount,
-        sortOrder: input.sortOrder,
-        updatedAt: now,
-      })
-      .run();
-  }
-
-  const saved = handle.db
-    .select()
-    .from(proposalSections)
-    .where(eq(proposalSections.id, id))
-    .get();
-  if (!saved) throw new Error("Failed to read saved proposal section");
-  return hydrateSection(saved, allFacts);
+      };
+      if (prior) {
+        handle.db.update(proposalSections).set(values).where(eq(proposalSections.id, prior.id)).run();
+      } else {
+        handle.db.insert(proposalSections)
+          .values({ ...values, id: `sec_${crypto.randomUUID()}`, rfpId: rfp.id }).run();
+      }
+    }
+    for (const row of before) {
+      if (used.has(row.id)) continue;
+      if (row.manualEdit) {
+        // Pre-migration and imported text has no reliable authorship metadata.
+        handle.db.update(proposalSections)
+          .set({ excluded: true, sortOrder: draft.length + archived++, updatedAt })
+          .where(eq(proposalSections.id, row.id)).run();
+      } else {
+        deleteProposalSection(rfp.id, row.id, handle);
+      }
+    }
+    return { sections: listProposalSections(rfp.id, handle), preserved, archived };
+  });
+  return {
+    isProtected: (slot: SectionSlot) => bySlot.get(slotKey(slot))?.manualEdit ?? false,
+    commit: commit.immediate,
+  };
 }
 
 export function updateProposalSection(
@@ -178,6 +160,8 @@ export function updateProposalSection(
     .set({
       title: patch.title ?? existing.title,
       bodyMarkdown: nextBody,
+      manualEdit: existing.manualEdit || nextBody !== existing.bodyMarkdown ||
+        (patch.title !== undefined && patch.title !== existing.title),
       excluded: patch.excluded ?? existing.excluded,
       citedFactIdsJson: JSON.stringify(validation.citedFactIds),
       gapCount: validation.gapCount,

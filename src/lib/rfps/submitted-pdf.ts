@@ -9,6 +9,7 @@ export interface SubmittedPdfMeta {
   filename: string;
   size: number;
   uploadedAt: number;
+  volumes?: string[];
 }
 
 function resolveRfpUploadDir(rfpId: string, baseDir = getUploadDir()): string {
@@ -112,4 +113,14 @@ export function deleteSubmittedPdf(
     fs.unlinkSync(metaPath);
   }
   return removed;
+}
+
+// Companion volumes are keyed by the upload revision, so replacing the main
+// document cannot silently attach files from the previous submission.
+export function readSubmittedVolume(rfpId: string, filename: string, baseDir = getUploadDir()) {
+  const meta = getSubmittedPdfMeta(rfpId, baseDir);
+  if (!meta?.volumes?.includes(filename) || !/^[a-zA-Z0-9 _.-]+\.pdf$/i.test(filename)) return null;
+  const file = path.join(resolveRfpUploadDir(rfpId, baseDir), String(meta.uploadedAt), filename);
+  if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) return null;
+  return fs.readFileSync(file);
 }

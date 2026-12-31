@@ -1,3 +1,4 @@
+import { importSubmittedCopy } from "@/lib/rfps/submitted-copy";
 import { NextRequest, NextResponse } from "next/server";
 import { requireApiAuth } from "@/lib/auth/server";
 import { getRfpById, updateRfp } from "@/lib/rfps/repository";
@@ -6,6 +7,7 @@ import {
   getSubmittedPdfBuffer,
   getSubmittedPdfMeta,
   saveSubmittedPdf,
+  readSubmittedVolume,
 } from "@/lib/rfps/submitted-pdf";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +28,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ file: getSubmittedPdfMeta(id) });
   }
 
+  const volume = request.nextUrl.searchParams.get("volume");
+  if (volume) {
+    const bytes = readSubmittedVolume(id, volume);
+    if (!bytes) return NextResponse.json({error:"Unknown volume"}, {status:404});
+    return new NextResponse(new Uint8Array(bytes), {headers:{
+      "content-type":"application/pdf", "content-disposition":`attachment; filename="${volume}"`,
+      "cache-control":"no-store", "x-content-type-options":"nosniff",
+    }});
+  }
   const stored = getSubmittedPdfBuffer(id);
   if (!stored) {
     return NextResponse.json({ error: "No submitted PDF uploaded" }, { status: 404 });
@@ -74,7 +85,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const meta = saveSubmittedPdf(id, filename, bytes);
     updateRfp(id, { docsReady: true });
-    return NextResponse.json({ file: meta }, { status: 201 });
+    const imported = await importSubmittedCopy(id, bytes).catch(() => false);
+    return NextResponse.json({ file: meta, imported }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Upload failed";
     return NextResponse.json({ error: message }, { status: 400 });

@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDatabase } from "@/db";
-import { requirementFacts, requirements } from "@/db/schema";
+import { requirementFacts, requirements, rfps } from "@/db/schema";
 import { requireApiAuth } from "@/lib/auth/server";
 import { extractAllRequirementsFromDocumentText } from "@/lib/intake/chunked-extract";
+import { MAX_SOURCE_CHARS } from "@/lib/intake/status";
 import { parseSourceDocument } from "@/lib/intake/document-parser";
 import { addRequirement, getRfpById, updateRfp } from "@/lib/rfps/repository";
 import { scoreRfpRequirements } from "@/lib/scoring/match";
@@ -61,24 +62,25 @@ export async function POST(request: NextRequest, context: RouteContext) {
     );
   }
 
-  // Save full text (up to 500k chars in DB raw_text without clamping to old 40k API limit)
-  const storedRawText = parsed.text.slice(0, 500_000);
+  const storedRawText = parsed.text.slice(0, MAX_SOURCE_CHARS);
+  const extracted = await extractAllRequirementsFromDocumentText(storedRawText, { title: existing.title });
+  const warning = parsed.text.length > MAX_SOURCE_CHARS
+    ? "Only the first 500,000 characters were analyzed. Split the source into smaller files."
+    : extracted.warning ?? (extracted.requirements.length ? null : "No requirements found. Check the document text.");
+  if (warning && (existing.rawText || existing.requirements.length)) {
+    return NextResponse.json({ error: `${warning} Existing source and requirements were kept.` }, { status: 422 });
+  }
   const { db } = getDatabase();
-  const { rfps } = await import("@/db/schema");
   db.update(rfps)
     .set({
       rawText: storedRawText,
       sourceFileName: parsed.filename,
-      fetchStatus: "ok",
-      fetchNote: `Uploaded ${parsed.kind.toUpperCase()} (${parsed.text.length.toLocaleString()} chars${parsed.pageCount ? `, ${parsed.pageCount} pages/sheets` : ""})`,
+      fetchStatus: warning ? "partial" : "ok",
+      fetchNote: warning ?? `Uploaded ${parsed.kind.toUpperCase()} (${parsed.text.length.toLocaleString()} chars${parsed.pageCount ? `, ${parsed.pageCount} pages/sheets` : ""})`,
       updatedAt: Date.now(),
     })
     .where(eq(rfps.id, id))
     .run();
-
-  const extracted = await extractAllRequirementsFromDocumentText(parsed.text, {
-    title: existing.title,
-  });
 
   updateRfp(id, {
     rfpSize: extracted.rfpSize,
@@ -114,6 +116,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
     },
     addedCount,
     usedLlm: extracted.usedLlm,
-    warning: extracted.warning,
+    warning,
   });
 }

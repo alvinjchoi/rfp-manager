@@ -31,6 +31,8 @@ import {
   type RfpStage,
 } from "@/db/schema";
 import type { DraftJobRecord } from "@/lib/drafting/jobs";
+import { ProposalContents } from "./proposal-contents";
+import { previewText } from "@/lib/export/review";
 import { StagePillSelect } from "./stage-pill-select";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { BrandConfig } from "@/lib/export/brand";
@@ -60,7 +62,7 @@ const MATCH_LABELS: Record<MatchStatus, string> = {
   unreviewed: "Unreviewed",
   covered: "Covered",
   partial: "Partial",
-  gap: "Gap",
+  gap: "Unresolved",
   unverified: "Unverified",
   pass: "Pass",
   fail: "Fail",
@@ -129,7 +131,7 @@ const RTM_COMPLIANCE_LABEL: Record<MatchStatus, string> = {
   covered: "Meets",
   pass: "Pass",
   partial: "Partial",
-  gap: "Gap",
+  gap: "Unresolved",
   fail: "Non-compliant",
   unverified: "Verify",
   unreviewed: "Pending",
@@ -206,7 +208,7 @@ function renderInlineTokens(text: string): React.ReactNode[] {
             key={idx}
             className="text-[12.5px] font-medium text-amber-700 underline decoration-amber-300 decoration-dotted underline-offset-2"
           >
-            {token.label}
+            Pending review
           </span>
         );
       case "cite":
@@ -386,11 +388,12 @@ export function RfpProposalWorkspace({
   );
   const [theme, setTheme] = useState<ProposalTheme>("executive");
   const cover = useMemo(
-    () => buildProposalCover(rfp, readiness, theme, { brand }),
-    [rfp, readiness, theme, brand],
+    () => buildProposalCover(rfp, theme, { brand, clean: readiness.ready }),
+    [rfp, theme, brand, readiness.ready],
   );
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [maxPagesDraft, setMaxPagesDraft] = useState(
     initialRfp.maxPages ? String(initialRfp.maxPages) : "",
@@ -403,11 +406,13 @@ export function RfpProposalWorkspace({
     sectionId: string;
     label: string;
     previousBody?: string;
+    previousOrder?: string[];
     restoreVisibility?: boolean;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sourceDocInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const [mobileFit, setMobileFit] = useState(false);
   const [fitPanelOpen, setFitPanelOpen] = useState(true);
   const [expandedReqId, setExpandedReqId] = useState<string | null>(null);
   const [addingReqOpen, setAddingReqOpen] = useState(false);
@@ -489,6 +494,7 @@ export function RfpProposalWorkspace({
 
   async function handleGenerateDraft() {
     setMenuOpen(false);
+    if (writing || unsaved || closed) return;
     setGenerating(true);
     setBanner(null);
     setTab("proposal");
@@ -570,15 +576,20 @@ export function RfpProposalWorkspace({
       });
       const data = (await res.json()) as {
         file?: SubmittedPdfMeta;
+        imported?: boolean;
         error?: string;
       };
       if (!res.ok || !data.file) {
         throw new Error(data.error ?? "PDF upload failed");
       }
+      if (data.imported) {
+        window.location.reload();
+        return;
+      }
       setSubmittedPdf(data.file);
       setTab("proposal");
       setProposalView("pdf");
-      setBanner({ tone: "ok", text: `Uploaded "${data.file.filename}".` });
+      setBanner({ tone: "ok", text: `Uploaded "${data.file.filename}". ${sections.length ? "Existing edits preserved separately." : "No complete text copy could be extracted. Review the original PDF."}` });
       router.refresh();
     } catch (error) {
       setBanner({
@@ -620,6 +631,8 @@ export function RfpProposalWorkspace({
       setSections((prev) =>
         prev.map((s) => (s.id === sectionId ? data.section! : s)),
       );
+      setDraftBodies((prev) => ({ ...prev, [sectionId]: data.section!.bodyMarkdown }));
+      setUndoState({sectionId, label: "Edited section", previousBody: sections.find(s => s.id === sectionId)?.bodyMarkdown});
       setEditingSectionId(null);
       setBanner({ tone: "ok", text: `Saved "${data.section.title}".` });
     } catch (error) {
@@ -744,6 +757,10 @@ export function RfpProposalWorkspace({
     excluded: boolean,
     label?: string,
   ) {
+    if (writing || unsaved) {
+      setBanner({tone:"warn", text:"Finish the current edit before changing section visibility."});
+      return;
+    }
     setSections((prev) =>
       prev.map((s) => (s.id === sectionId ? { ...s, excluded } : s)),
     );
@@ -774,9 +791,13 @@ export function RfpProposalWorkspace({
   }
 
   async function handleUndo() {
-    if (!undoState) return;
+    if (!undoState || writing || unsaved) return;
     const snap = undoState;
     setUndoState(null);
+    if (snap.previousOrder) {
+      await saveOrder(snap.previousOrder);
+      return;
+    }
     if (snap.restoreVisibility) {
       await handleSetSectionExcluded(snap.sectionId, false);
       return;
@@ -844,11 +865,37 @@ export function RfpProposalWorkspace({
     }
   }
 
+  const unsaved = sections.some((s) => (draftBodies[s.id] ?? "") !== s.bodyMarkdown);
+  const writing = Boolean(generating || savingId || regenSectionId || composerSending);
+  const canSubmit = readiness.ready && !unsaved && !writing;
+  const closed = ["submitted","won","lost"].includes(rfp.stage);
+
+  function editIssue(sectionId: string, marker?: string, offset?: number) {
+    setActiveSectionId(sectionId);
+    setEditingSectionId(sectionId);
+    requestAnimationFrame(() => {
+      const input = document.getElementById(`edit-${sectionId}`) as HTMLTextAreaElement | null;
+      if (!input) return;
+      input.focus();
+      if (marker) {
+        const start = offset !== undefined && input.value.startsWith(marker, offset)
+          ? offset : input.value.indexOf(marker);
+        if (start >= 0) input.setSelectionRange(start, start + marker.length);
+      }
+      input.scrollIntoView({ block: "center" });
+    });
+  }
+
   async function handleDownloadPdf(
     volume: "all" | "technical" | "cost" | "attachments" = "all",
+    draft = false,
   ) {
-    if (downloadingPdf) return;
+    if (downloadingPdf || writing) return;
     setPdfMenuOpen(false);
+    if (volume !== "attachments" && (unsaved || (!draft && !canSubmit))) {
+      setReviewOpen(true);
+      return;
+    }
     setDownloadingPdf(true);
     setBanner({
       tone: "ok",
@@ -857,7 +904,10 @@ export function RfpProposalWorkspace({
           ? "Bundling checked attachment PDFs…"
           : `Rendering ${volume === "all" ? "full PDF package" : `${volume} volume`} on the server. It'll download in a moment.`,
     });
-    const url = `/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}&download=1&volume=${volume}${volume === "all" ? "&includeAttachments=1" : ""}`;
+    const params = new URLSearchParams({ format: "pdf", theme, download: "1", volume });
+    params.set(draft ? "draft" : "clean", "1");
+    if (volume === "all" && !draft) params.set("includeAttachments", "1");
+    const url = `/api/rfps/${rfp.id}/export?${params}`;
     try {
       const res = await fetch(url);
       if (!res.ok) {
@@ -866,12 +916,7 @@ export function RfpProposalWorkspace({
       }
       const contentType = res.headers.get("content-type") ?? "";
       if (!contentType.includes("application/pdf")) {
-        window.open(`/api/rfps/${rfp.id}/export?format=pdf&theme=${theme}`, "_blank", "noopener,noreferrer");
-        setBanner({
-          tone: "warn",
-          text: "Headless PDF renderer unavailable; opened print view instead.",
-        });
-        return;
+        throw new Error("Expected a PDF. Check the browser service.");
       }
       const disposition = res.headers.get("content-disposition") ?? "";
       const fileMatch = /filename="([^"]+)"/i.exec(disposition);
@@ -911,24 +956,30 @@ export function RfpProposalWorkspace({
     const reordered = [...sections];
     const [moved] = reordered.splice(fromIdx, 1);
     reordered.splice(toIdx, 0, moved!);
-    setSections(reordered);
+    if (await saveOrder(reordered.map(s => s.id))) {
+      setUndoState({sectionId, label: "Moved section", previousOrder: previous.map(s => s.id)});
+    }
+  }
 
-    const res = await fetch(`/api/rfps/${rfp.id}/sections/reorder`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sectionIds: reordered.map((s) => s.id) }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        sections: ProposalSectionRecord[];
-      };
+  async function saveOrder(sectionIds: string[]) {
+    try {
+      const res = await fetch(`/api/rfps/${rfp.id}/sections/reorder`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({sectionIds}),
+      });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
       setSections(data.sections);
-    } else {
-      setSections(previous);
+      return true;
+    } catch {
+      setBanner({tone: "error", text: "Could not save section order."});
+      return false;
     }
   }
 
   async function handleRegenerateSection(section: ProposalSectionRecord) {
+    if (writing || unsaved) return;
     setRegenSectionId(section.id);
     const prevBody = section.bodyMarkdown;
     try {
@@ -974,7 +1025,11 @@ export function RfpProposalWorkspace({
   async function sendComposer(promptOverride?: string, modeOverride?: "ask" | "change") {
     const prompt = (promptOverride ?? composerInput).trim();
     const mode = modeOverride ?? composerMode;
-    if (!prompt || composerSending) return;
+    if (!prompt || writing) return;
+    if (mode === "change" && unsaved) {
+      setBanner({tone:"warn", text:"Save or cancel your edits before asking AI to change the draft."});
+      return;
+    }
 
     const targetPrev =
       mode === "change"
@@ -1083,6 +1138,11 @@ export function RfpProposalWorkspace({
           </h1>
         </div>
 
+        <button type="button" aria-expanded={mobileFit} aria-controls="fit-rail"
+          className="rounded-md border border-[var(--line)] px-2 py-1 text-xs sm:hidden"
+          onClick={() => {setFitPanelOpen(true); setMobileFit(!mobileFit);}}>
+          {mobileFit ? "Close fit" : `Fit ${rfp.requirementsCovered}/${rfp.requirementsTotal}`}
+        </button>
         {/* Center segmented tabs */}
         <div
           role="tablist"
@@ -1122,7 +1182,7 @@ export function RfpProposalWorkspace({
 
           <button
             type="button"
-            disabled={generating}
+            disabled={writing || unsaved || closed}
             onClick={() => void handleGenerateDraft()}
             className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[var(--primary)] px-3.5 text-[13px] font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60"
           >
@@ -1203,16 +1263,16 @@ export function RfpProposalWorkspace({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
               >
                 <Download className="h-3.5 w-3.5" />
-                Markdown (.md)
+                Working draft (.md)
               </a>
               <a
-                href={`/api/rfps/${rfp.id}/export?format=pdf-html`}
+                href={`/api/rfps/${rfp.id}/export?format=pdf-html&draft=1&theme=${theme}`}
                 target="_blank"
                 rel="noreferrer"
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Print / PDF
+                Print review draft
               </a>
               <a
                 href={`/api/rfps/${rfp.id}/export?format=matrix-csv`}
@@ -1265,7 +1325,8 @@ export function RfpProposalWorkspace({
         {/* Left vertical Fit Rail (collapsed strip or expanded Dossier panel) */}
         <aside
           aria-label="Requirement fit rail"
-          className="hidden h-full shrink-0 overflow-y-auto border-r border-[var(--line)] bg-[var(--bg-sidebar)]/60 sm:flex"
+          id="fit-rail"
+          className={`${mobileFit ? "fixed inset-0 z-50 flex bg-[var(--bg-surface)]" : "hidden"} h-full shrink-0 overflow-y-auto border-r border-[var(--line)] sm:static sm:z-auto sm:flex sm:bg-[var(--bg-sidebar)]/60`}
         >
           {!fitPanelOpen ? (
             <div className="flex w-[64px] shrink-0 flex-col items-center gap-3 py-5">
@@ -1300,7 +1361,7 @@ export function RfpProposalWorkspace({
               </div>
             </div>
           ) : (
-            <div className="flex w-[336px] flex-col bg-[var(--bg-surface)] px-6 py-6">
+            <div className="flex w-full flex-col sm:w-[336px] bg-[var(--bg-surface)] px-6 py-6">
               {/* Top summary header matching Dossier */}
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3.5">
@@ -1329,7 +1390,7 @@ export function RfpProposalWorkspace({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setFitPanelOpen(false)}
+                  onClick={() => {setMobileFit(false); setFitPanelOpen(false);}}
                   className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)]"
                   aria-label="Collapse fit panel"
                 >
@@ -1350,7 +1411,8 @@ export function RfpProposalWorkspace({
 
                 {rfp.requirements.length === 0 ? (
                   <p className="text-[13px] leading-relaxed text-[var(--muted)]">
-                    No requirements extracted yet. Use ··· → Re-extract from link or add one below.
+                    {rfp.fetchNote && <span className="mb-2 block">{rfp.fetchNote}</span>}
+                    No requirements yet. Upload the solicitation under Source, retry the link or add a requirement below.
                   </p>
                 ) : (
                   <ul className="space-y-5">
@@ -1503,6 +1565,14 @@ export function RfpProposalWorkspace({
               </div>
             ) : null}
 
+            {submittedPdf?.volumes?.length ? (
+              <div className="mb-4 flex flex-wrap gap-3 text-xs">
+                <strong>Other submitted files</strong>
+                {submittedPdf.volumes.map(name => (
+                  <a key={name} className="underline" href={`/api/rfps/${rfp.id}/submitted-pdf?volume=${encodeURIComponent(name)}`}>{name}</a>
+                ))}
+              </div>
+            ) : null}
             {tab === "proposal" ? (
               submittedPdf && (proposalView === "pdf" || sections.length === 0) ? (
                 <div className="space-y-3">
@@ -1580,7 +1650,7 @@ export function RfpProposalWorkspace({
                   <div className="flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
-                      disabled={generating}
+                      disabled={writing || unsaved || closed}
                       onClick={() => void handleGenerateDraft()}
                       className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-5 text-sm font-medium text-[var(--ink)] shadow-xs hover:bg-[var(--hover)] disabled:opacity-60"
                     >
@@ -1608,6 +1678,12 @@ export function RfpProposalWorkspace({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {submittedPdf && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                      Editable copy · Check the submitted PDF for exact wording and layout.
+                      <button type="button" className="underline" onClick={() => setProposalView("pdf")}>Original PDF</button>
+                    </div>
+                  )}
                   {/* Dossier-style slim document toolbar: Tailored proposal · Theme ▾ · Sections ▾ · ↓ PDF */}
                   <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                     <div className="relative flex flex-wrap items-center gap-3 text-[13px]">
@@ -1735,20 +1811,23 @@ export function RfpProposalWorkspace({
                         />
                       </label>
 
-                      <span className="text-xs text-[var(--muted)]">
-                        {draftJob
-                          ? `${draftJob.completedSteps}/${draftJob.totalSteps}`
-                          : readiness.ready
-                            ? "Ready"
-                            : `${readiness.totalGaps} gap${readiness.totalGaps === 1 ? "" : "s"}`}
-                      </span>
+                      <button
+                        type="button"
+                        aria-expanded={reviewOpen}
+                        aria-controls="proposal-review"
+                        onClick={() => setReviewOpen(!reviewOpen)}
+                        className="rounded-md px-2 py-1 text-xs font-medium hover:bg-[var(--hover)]"
+                      >
+                        {draftJob ? `${draftJob.completedSteps}/${draftJob.totalSteps}`
+                          : canSubmit ? "Checks passed" : "Review issues"}
+                      </button>
                     </div>
 
                     <div className="relative inline-flex items-center">
                       <button
                         type="button"
-                        disabled={downloadingPdf}
-                        onClick={() => void handleDownloadPdf("all")}
+                        disabled={downloadingPdf || unsaved || writing}
+                        onClick={() => void handleDownloadPdf("all", !canSubmit)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-l-[7px] border border-[var(--line-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink)] shadow-xs transition-colors hover:bg-[var(--hover)] disabled:opacity-60"
                       >
                         {downloadingPdf ? (
@@ -1756,7 +1835,7 @@ export function RfpProposalWorkspace({
                         ) : (
                           <Download className="h-3.5 w-3.5" />
                         )}
-                        {downloadingPdf ? "Rendering…" : "PDF"}
+                        {downloadingPdf ? "Rendering…" : canSubmit ? "Submission PDF" : "Draft PDF"}
                       </button>
                       <button
                         type="button"
@@ -1771,7 +1850,8 @@ export function RfpProposalWorkspace({
                         <div className="absolute top-9 right-0 z-30 w-56 rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-1 shadow-lg">
                           {(
                             [
-                              ["all", "Full package (+ attachments)"],
+                              ["draft", "Review draft"],
+                              ["all", "Submission + attachments"],
                               ["technical", "Vol I–II · Technical (no cost)"],
                               ["cost", "Vol III · Cost volume only"],
                               ["attachments", "Attachments PDF bundle"],
@@ -1780,8 +1860,9 @@ export function RfpProposalWorkspace({
                             <button
                               key={vol}
                               type="button"
-                              onClick={() => void handleDownloadPdf(vol)}
-                              className="flex w-full rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--ink)] hover:bg-[var(--hover)]"
+                              disabled={vol === "draft" ? unsaved : vol !== "attachments" && !canSubmit}
+                              onClick={() => vol === "draft" ? void handleDownloadPdf("all", true) : void handleDownloadPdf(vol)}
+                              className="flex w-full rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--ink)] hover:bg-[var(--hover)] disabled:cursor-not-allowed disabled:opacity-45"
                             >
                               {label}
                             </button>
@@ -1790,6 +1871,56 @@ export function RfpProposalWorkspace({
                       ) : null}
                     </div>
                   </div>
+
+                  {unsaved && <p className="text-xs" role="status">Save or cancel your edits before regenerating or downloading a PDF.</p>}
+                  <aside id="proposal-review" hidden={!reviewOpen} aria-label="Proposal review"
+                    className="rounded-lg border border-[var(--line-strong)] bg-[var(--bg-card)] p-4 text-sm">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="font-semibold">{canSubmit ? "No open issues" : "Submission PDF locked"}</h3>
+                      <button type="button" aria-label="Close review" onClick={() => setReviewOpen(false)}>
+                        <X className="size-4" />
+                      </button>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--muted)]">
+                      {canSubmit ? "Check the facts, pricing and attachments before sending."
+                        : "Resolve missing details, verify citations and review the requirements. Draft PDFs are for internal review only."}
+                    </p>
+                    {!readiness.ready && (
+                      <p className="mt-2 text-xs font-medium">
+                        {readiness.totalGaps} draft markers · {readiness.unverifiedCitations.length} unverified references · {readiness.issues.filter(i => i.requirementId).length} requirements to review
+                      </p>
+                    )}
+                    <div className="mt-3 max-h-80 overflow-y-auto text-xs">
+                      {sections.map((section) => {
+                        const issues = readiness.issues.filter((issue) => issue.sectionId === section.id);
+                        if (!issues.length) return null;
+                        return (
+                          <details key={section.id} className="border-t border-[var(--line)] py-2">
+                            <summary className="cursor-pointer font-medium">{section.title} ({issues.length})</summary>
+                            {issues.map((issue, i) => (
+                              <button key={i} type="button"
+                                onClick={() => editIssue(section.id, issue.marker, issue.offset)}
+                                className="mt-1 block w-full rounded px-3 py-2 text-left leading-relaxed hover:bg-[var(--hover)]">
+                                {issue.message}
+                              </button>
+                            ))}
+                          </details>
+                        );
+                      })}
+                      {readiness.issues.filter((issue) => !issue.sectionId).map((issue, i) => (
+                        <div key={i} className="flex items-center justify-between gap-3 border-t border-[var(--line)] py-2">
+                          <span>{issue.message}</span>
+                          {issue.requirementId && (
+                            <select className="max-w-32 bg-[var(--bg-card)]" aria-label={`Review ${issue.message}`}
+                              value={rfp.requirements.find((r) => r.id === issue.requirementId)?.matchStatus}
+                              onChange={(event) => void handleReqStatus(issue.requirementId!, event.target.value as MatchStatus)}>
+                              {MATCH_STATUSES.map((status) => <option key={status} value={status}>{MATCH_LABELS[status]}</option>)}
+                            </select>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </aside>
 
                   {/* Direct-on-paper formal government RFP document editor */}
                   <div
@@ -1808,52 +1939,10 @@ export function RfpProposalWorkspace({
                     </div>
 
                     <div className="px-10 py-11 sm:px-14 sm:py-12">
-                      {/* Auto-generated Table of Contents */}
-                      <nav
-                        aria-label="Table of contents"
-                        className="border-b border-stone-200 pb-7"
-                      >
-                        <p
-                          className={`text-[11px] font-bold uppercase tracking-[0.12em] ${THEME_CONFIG[theme].eyebrowColor}`}
-                        >
-                          Table of Contents
-                        </p>
-                        <ol className="mt-3 space-y-1.5 text-[12.5px]">
-                          {sections
-                            .filter((s) => !s.excluded)
-                            .map((s, idx) => (
-                              <li
-                                key={s.id}
-                                className="flex items-baseline gap-2 text-stone-700"
-                              >
-                                <span className="w-6 shrink-0 font-mono text-[11px] font-semibold text-stone-400">
-                                  {String(idx + 1).padStart(2, "0")}
-                                </span>
-                                <span className="shrink-0 font-medium text-stone-900">
-                                  {s.title}
-                                </span>
-                                <span className="flex-1 border-b border-dotted border-stone-300" />
-                                <span className="shrink-0 text-[11px] tabular-nums text-stone-400">
-                                  {s.gapCount > 0 ? `${s.gapCount} gap` : "Ready"}
-                                </span>
-                              </li>
-                            ))}
-                          {rfp.requirements.length > 0 ? (
-                            <li className="flex items-baseline gap-2 text-stone-700">
-                              <span className="w-6 shrink-0 font-mono text-[11px] font-semibold text-stone-400">
-                                A
-                              </span>
-                              <span className="shrink-0 font-medium text-stone-900">
-                                Requirements Traceability Matrix
-                              </span>
-                              <span className="flex-1 border-b border-dotted border-stone-300" />
-                              <span className="shrink-0 text-[11px] tabular-nums text-stone-400">
-                                {rfp.requirements.length} items
-                              </span>
-                            </li>
-                          ) : null}
-                        </ol>
-                      </nav>
+                      <ProposalContents
+                        key={JSON.stringify([theme, rfp.updatedAt, sections.map(s => [s.id, s.updatedAt, s.excluded])])}
+                        rfp={rfp} sections={sections} theme={theme}
+                      />
 
                       {/* Sections with non-overlapping floating dark inline toolbar above heading */}
                       <div className="mt-9 space-y-10">
@@ -1867,8 +1956,9 @@ export function RfpProposalWorkspace({
                             return (
                               <section
                                 key={section.id}
+                                id={`section-${section.id}`}
                                 onClick={() => setActiveSectionId(section.id)}
-                                className="group relative pt-1"
+                                className="group relative scroll-mt-12 pt-1"
                               >
                                 {/* Floating dark pill toolbar positioned cleanly ABOVE the heading */}
                                 <div
@@ -1909,7 +1999,7 @@ export function RfpProposalWorkspace({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={isRegen}
+                                  disabled={writing || unsaved}
                                   onClick={() =>
                                     void handleRegenerateSection(section)
                                   }
@@ -1924,7 +2014,7 @@ export function RfpProposalWorkspace({
                                   type="button"
                                   onClick={() => {
                                     setActiveSectionId(section.id);
-                                    setComposerMode("change");
+                                    setComposerMode("ask");
                                     composerInputRef.current?.focus();
                                   }}
                                   className="rounded px-2 py-0.5 hover:bg-white/15"
@@ -1998,7 +2088,7 @@ export function RfpProposalWorkspace({
                                   )}
                                   {section.gapCount > 0 ? (
                                     <span className="ml-2 font-medium text-amber-700">
-                                      {section.gapCount} open [GAP]
+                                      {section.gapCount} unresolved
                                     </span>
                                   ) : null}
                                   {section.unknownCodes.length > 0 ? (
@@ -2023,7 +2113,9 @@ export function RfpProposalWorkspace({
                                     className="space-y-2"
                                   >
                                     <textarea
+                                      disabled={writing}
                                       autoFocus
+                                      id={`edit-${section.id}`}
                                       rows={7}
                                       value={draftBodies[section.id] ?? ""}
                                       onChange={(e) =>
@@ -2063,7 +2155,7 @@ export function RfpProposalWorkspace({
                                     </div>
                                   </div>
                                 ) : (
-                                  renderProposalBodyNodes(section.bodyMarkdown, section.title)
+                                  renderProposalBodyNodes(previewText(section.bodyMarkdown), section.title)
                                 )}
                               </div>
                             </section>
@@ -2073,7 +2165,7 @@ export function RfpProposalWorkspace({
 
                     {/* Requirements Traceability Matrix (RTM) */}
                     {rfp.requirements.length > 0 ? (
-                      <section className="mt-12 border-t border-stone-200 pt-7">
+                      <section id="matrix" className="mt-12 border-t border-stone-200 pt-7">
                         <p
                           className={`text-[10.5px] font-bold uppercase tracking-[0.12em] ${THEME_CONFIG[theme].eyebrowColor}`}
                         >
@@ -2108,11 +2200,6 @@ export function RfpProposalWorkspace({
                                   <p className="font-medium text-stone-900">
                                     {req.text}
                                   </p>
-                                  {req.matchNote ? (
-                                    <p className="mt-0.5 text-[11px] leading-snug text-stone-500">
-                                      {req.matchNote}
-                                    </p>
-                                  ) : null}
                                 </td>
                                 <td className="px-2.5 py-2.5 align-top whitespace-nowrap">
                                   <span
@@ -2129,7 +2216,7 @@ export function RfpProposalWorkspace({
                                       ? "Custom"
                                       : req.matchStatus === "unverified"
                                         ? "Verify"
-                                        : "TBD"}
+                                        : "—"}
                                 </td>
                                 <td className="px-2.5 py-2.5 align-top font-mono text-[10.5px] text-stone-500">
                                   {req.matchedFactCodes.join(", ") || "—"}
@@ -2383,7 +2470,7 @@ export function RfpProposalWorkspace({
                   <button
                     key={q}
                     type="button"
-                    disabled={composerSending}
+                    disabled={writing}
                     onClick={() => void sendComposer(q, composerMode)}
                     className="rounded-full border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--ink)] disabled:opacity-50"
                   >
@@ -2449,7 +2536,7 @@ export function RfpProposalWorkspace({
               />
               <button
                 type="submit"
-                disabled={composerSending || !composerInput.trim()}
+                disabled={writing || !composerInput.trim()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--on-primary)] transition-colors hover:bg-[var(--primary-hover)] disabled:opacity-40"
               >
                 {composerSending ? (

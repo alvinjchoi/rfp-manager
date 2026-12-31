@@ -34,6 +34,7 @@ import {
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { RFP_STAGES, type RfpStage } from "@/db/schema";
+import { emptyMatchLabel } from "@/lib/intake/status";
 import { RFP_STAGE_META, type RfpListItem } from "@/lib/rfps/types";
 
 const FOLDED_STAGES: readonly RfpStage[] = ["won", "lost"];
@@ -58,6 +59,7 @@ function getHostname(url: string | null): string | null {
 }
 
 function getCardActionLabel(item: RfpListItem): string {
+  if (!item.requirementsTotal && item.stage === "drafting") return "Review source";
   const custom = item.nextAction?.trim();
   if (custom && custom.length <= 16 && custom.split(/\s+/).length <= 3) {
     return custom;
@@ -642,10 +644,11 @@ function CardFace({
     >
       <p className="flex min-h-[22px] items-center gap-2 pr-6 text-[11.5px] text-[var(--muted)]">
         <span className="min-w-0 flex-1 truncate">{issuerLabel}</span>
-        <SmallMatchRing
-          covered={row.requirementsCovered}
-          total={row.requirementsTotal}
-        />
+        {row.requirementsTotal ? (
+          <SmallMatchRing covered={row.requirementsCovered} total={row.requirementsTotal} />
+        ) : (
+          <span title={row.fetchNote ?? undefined}>{emptyMatchLabel(row.fetchStatus)}</span>
+        )}
       </p>
 
       <Link

@@ -7,6 +7,7 @@ import {
   getPublicLlmSettings,
   loadLlmSettingsRecord,
   saveLlmSettings,
+  resolveLlmTestConfig,
 } from "./settings";
 
 const tempDirs: string[] = [];
@@ -84,4 +85,38 @@ describe("LLM settings store", () => {
     expect(cleared.hasApiKey).toBe(false);
     expect(loadLlmSettingsRecord(db, {}).config.apiKey).toBeUndefined();
   });
+
+  it.each([
+    "https://other.example/v1",
+    "https://one.example/other",
+    "https://one.example:444/v1",
+    "http://one.example/v1",
+    undefined,
+  ])("never reuses an existing key for %s", (baseUrl) => {
+    const db = createTestDb();
+    const provider = "openai_compatible";
+    const env = { LLM_API_KEY: "fixture", LLM_BASE_URL: "https://one.example/v1" };
+    expect(resolveLlmTestConfig({ provider, baseUrl }, db, env).apiKey).toBeUndefined();
+    saveLlmSettings({ provider, baseUrl: env.LLM_BASE_URL }, db, env);
+    expect(resolveLlmTestConfig({ provider, baseUrl }, db, env).apiKey).toBeUndefined();
+    expect(saveLlmSettings({ provider, baseUrl }, db, env).hasApiKey).toBe(false);
+  });
+
+  it("keeps a key on the same endpoint and honors replacement or removal", () => {
+    const db = createTestDb();
+    const env = { LLM_API_KEY: "fixture" };
+    const input = { provider: "openai_compatible" as const, baseUrl: "https://api.openai.com/v1/" };
+    expect(resolveLlmTestConfig(input, db, env).apiKey).toBe("fixture");
+    expect(resolveLlmTestConfig({ ...input, provider: "gemini" }, db, env).apiKey).toBeUndefined();
+    expect(resolveLlmTestConfig({ ...input, clearApiKey: true }, db, env).apiKey).toBeUndefined();
+    expect(resolveLlmTestConfig({ ...input, baseUrl: "https://other.example", apiKey: "new" }, db, env).apiKey).toBe("new");
+  });
+
+  it.each(["https://user:secret@example.com", "https://example.com/?key=secret", "https://example.com/#fragment"])(
+    "rejects credentials and request parameters in base URLs",
+    (baseUrl) => {
+      const db = createTestDb();
+      expect(() => saveLlmSettings({ provider: "anthropic", baseUrl }, db, {})).toThrow();
+    },
+  );
 });

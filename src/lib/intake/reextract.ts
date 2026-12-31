@@ -1,6 +1,7 @@
+import { MAX_SOURCE_CHARS } from "./status";
 import type { RfpDetail, UpdateRfpInput } from "@/lib/rfps/types";
-import type { ExtractedRfpDraft } from "./extract";
-import type { FetchedPageResult } from "./url-fetcher";
+import { extractRfpDraftFromFetchedPage, type ExtractedRfpDraft } from "./extract";
+import { fetchRfpUrl, type FetchedPageResult } from "./url-fetcher";
 
 function isPlaceholderTitle(title: string | null | undefined, sourceUrl: string | null): boolean {
   const trimmed = title?.trim() ?? "";
@@ -33,25 +34,48 @@ export function shouldTrySupportingUrl(
   );
 }
 
-export function pickBetterExtraction(
-  primary: {
-    fetched: FetchedPageResult;
-    draft: ExtractedRfpDraft;
-    usedLlm: boolean;
-    warning: string | null;
-    label: "source" | "supporting";
-  },
-  fallback: {
-    fetched: FetchedPageResult;
-    draft: ExtractedRfpDraft;
-    usedLlm: boolean;
-    warning: string | null;
-    label: "source" | "supporting";
-  },
-) {
+interface Extraction {
+  fetched: FetchedPageResult;
+  draft: ExtractedRfpDraft;
+  usedLlm: boolean;
+  warning: string | null;
+  label: "source" | "supporting";
+}
+
+export async function analyzeLinks(
+  fetched: FetchedPageResult,
+  sourceUrl: string | null,
+  supportingUrl?: string | null,
+  expectedTitle?: string | null,
+): Promise<Extraction> {
+  const primary: Extraction = {
+    fetched,
+    ...await extractRfpDraftFromFetchedPage(fetched, { expectedTitle: expectedTitle ?? undefined }),
+    label: "source",
+  };
+  if (!supportingUrl || !shouldTrySupportingUrl({ sourceUrl, supportingUrl }, fetched, primary.draft)) {
+    return primary;
+  }
+  const support = await fetchRfpUrl(supportingUrl);
+  if (!support.text.trim()) return primary;
+  return pickBetterExtraction(primary, {
+    fetched: support,
+    ...await extractRfpDraftFromFetchedPage(support, {
+      expectedTitle: expectedTitle ?? (primary.usedLlm && primary.draft.isRfp ? primary.draft.title ?? undefined : undefined),
+    }),
+    label: "supporting",
+  });
+}
+
+export function pickBetterExtraction(primary: Extraction, fallback: Extraction) {
   const primaryReqs = primary.draft.isRfp === false ? 0 : primary.draft.requirements.length;
   const fallbackReqs = fallback.draft.isRfp === false ? 0 : fallback.draft.requirements.length;
 
+  if (primaryReqs && fallbackReqs) {
+    const primaryComplete = !primary.warning && primary.fetched.status === "ok";
+    const fallbackComplete = !fallback.warning && fallback.fetched.status === "ok";
+    if (primaryComplete !== fallbackComplete) return primaryComplete ? primary : fallback;
+  }
   if (fallbackReqs > primaryReqs) return fallback;
   if (fallbackReqs < primaryReqs) return primary;
 
@@ -86,20 +110,31 @@ export function mergeReextractedRfpPatch(
   },
 ): UpdateRfpInput {
   const hasUsefulContent =
+    !(chosen.warning && existing.rawText) &&
     chosen.fetched.status === "ok" &&
     chosen.draft.isRfp !== false &&
     (chosen.draft.requirements.length > 0 || chosen.fetched.text.trim().length >= 400);
 
   const noteParts = [
+    ...(["dueDate", "qaDeadline"] as const).map(field => {
+      const saved = existing[field]?.trim();
+      const found = chosen.draft[field]?.trim();
+      if (!hasUsefulContent || !saved || !found || saved === found) return null;
+      return `Check ${field === "dueDate" ? "bid" : "Q&A"} deadline. Saved ${saved}, source says ${found}. Kept saved date.`;
+    }),
     chosen.label === "supporting" ? "Used supporting link." : null,
     chosen.fetched.note,
     chosen.warning,
   ].filter(Boolean);
 
+  const fetchNote = noteParts.join(" ").slice(0, 500) || null;
+  const fetchStatus = chosen.fetched.status === "ok" && (chosen.warning || !chosen.draft.isRfp)
+    ? "partial" : chosen.fetched.status;
+
   if (!hasUsefulContent) {
     return {
-      fetchStatus: chosen.fetched.status,
-      fetchNote: noteParts.join(" ") || null,
+      fetchStatus,
+      fetchNote,
     };
   }
 
@@ -118,7 +153,7 @@ export function mergeReextractedRfpPatch(
 
   const rawText =
     chosen.fetched.text.trim().length > (existing.rawText?.trim().length ?? 0)
-      ? chosen.fetched.text.slice(0, 40_000)
+      ? chosen.fetched.text.slice(0, MAX_SOURCE_CHARS)
       : undefined;
 
   return {
@@ -134,8 +169,8 @@ export function mergeReextractedRfpPatch(
     ...(chosen.draft.maxPages !== undefined && chosen.draft.maxPages !== null
       ? { maxPages: chosen.draft.maxPages }
       : {}),
-    fetchStatus: chosen.fetched.status,
-    fetchNote: noteParts.join(" ") || null,
+    fetchStatus,
+    fetchNote,
     ...(rawText !== undefined ? { rawText } : {}),
   };
 }

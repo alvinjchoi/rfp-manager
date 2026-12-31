@@ -4,7 +4,7 @@ import { BlockList, isIP } from "node:net";
 import { chromium } from "playwright-core";
 
 const PORT = Number(process.env.PORT || 3001);
-const MAX_TEXT_CHARS = 28_000;
+const MAX_TEXT_CHARS = 500_001; // One extra character lets intake detect truncation.
 const NAV_TIMEOUT_MS = 20_000;
 const MAX_CONCURRENCY = 2;
 

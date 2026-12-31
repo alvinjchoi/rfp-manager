@@ -75,7 +75,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
       .join("\n");
 
+    const sections = listProposalSections(id);
+    const targetSection = input.sectionId
+      ? sections.find((section) => section.id === input.sectionId)
+      : sections.find((section) => !section.excluded);
+    if (input.sectionId && !targetSection) {
+      return NextResponse.json({ error: "Section no longer exists. Refresh the draft." }, { status: 404 });
+    }
     const baseContext = [
+      input.mode === "ask" && input.sectionId && targetSection
+        ? `Selected section (draft, not verified evidence): ${targetSection.title}\n${targetSection.bodyMarkdown}`
+        : "",
       `RFP: ${rfp.title}`,
       `Issuer: ${rfp.issuer ?? "Unknown"} | Region: ${rfp.region ?? "Unknown"} | Due: ${rfp.dueDate ?? "Unknown"} | Q&A: ${rfp.qaDeadline ?? "Unknown"}`,
       rfp.summary ? `Summary: ${rfp.summary.slice(0, 1200)}` : "",
@@ -110,12 +120,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       });
     }
 
-    const sections = listProposalSections(id);
-    const targetSection =
-      (input.sectionId ? sections.find((s) => s.id === input.sectionId) : null) ??
-      sections[0] ??
-      null;
-
     if (!targetSection) {
       return NextResponse.json(
         { error: "Generate a draft first before using Change mode." },
@@ -139,13 +143,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
       ],
     });
 
+    const current = listProposalSections(id).find((s) => s.id === targetSection.id);
+    if (!current || current.bodyMarkdown !== targetSection.bodyMarkdown || !revised.trim()) {
+      return NextResponse.json({ error: "Draft changed or response was empty. Review and retry." }, { status: 409 });
+    }
     const updated = updateProposalSection(id, targetSection.id, {
       bodyMarkdown: revised.trim(),
     });
     if (!updated) {
       return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
-    const readiness = getExportReadiness(listProposalSections(id));
+    const readiness = getExportReadiness(listProposalSections(id), rfp);
 
     return NextResponse.json({
       mode: "change",

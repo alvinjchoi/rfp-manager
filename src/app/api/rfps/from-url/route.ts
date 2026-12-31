@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { RFP_STAGES } from "@/db/schema";
 import { requireApiAuth } from "@/lib/auth/server";
-import { extractRfpDraftFromFetchedPage } from "@/lib/intake/extract";
+import { analyzeLinks } from "@/lib/intake/reextract";
 import { fetchRfpUrl } from "@/lib/intake/url-fetcher";
 import {
   createRfpRecord,
@@ -22,13 +22,12 @@ const bulkFromUrlSchema = z.object({
 async function ingestSingleUrl(
   input: z.output<typeof createRfpFromUrlSchema>,
 ): Promise<{ rfp: RfpDetail; usedLlm: boolean; warning: string | null }> {
-  const fetched = await fetchRfpUrl(input.url);
-  const { draft, usedLlm, isRfp, warning } =
-    await extractRfpDraftFromFetchedPage(fetched);
+  const primary = await fetchRfpUrl(input.url);
+  const { fetched, draft, usedLlm, warning, label } =
+    await analyzeLinks(primary, input.url, input.supportingUrl, input.title);
 
-  const fetchStatus =
-    !isRfp && fetched.status === "ok" ? "partial" : fetched.status;
-  const noteParts = [fetched.note, warning].filter(Boolean);
+  const fetchStatus = warning && fetched.status === "ok" ? "partial" : fetched.status;
+  const noteParts = [label === "supporting" ? "Used supporting link." : null, fetched.note, warning].filter(Boolean);
 
   let rfp = createRfpRecord({
     title: input.title ?? draft.title ?? fetched.title,
@@ -40,10 +39,10 @@ async function ingestSingleUrl(
     maxPages: draft.maxPages ?? null,
     dueDate: input.dueDate ?? draft.dueDate ?? null,
     qaDeadline: draft.qaDeadline ?? null,
-    sourceUrl: fetched.finalUrl,
+    sourceUrl: primary.finalUrl,
     supportingUrl: input.supportingUrl ?? null,
     fetchStatus,
-    fetchNote: noteParts.length > 0 ? noteParts.join(" ") : null,
+    fetchNote: noteParts.join(" ").slice(0, 500) || null,
     docsReady: false,
     summary: input.summary ?? draft.summary ?? null,
     rawText: fetched.text || null,
@@ -56,7 +55,7 @@ async function ingestSingleUrl(
     rfp = getRfpById(rfp.id) ?? rfp;
   }
 
-  return { rfp, usedLlm, warning };
+  return { rfp, usedLlm, warning: warning ?? (fetchStatus !== "ok" ? fetched.note : null) };
 }
 
 export async function POST(request: NextRequest) {

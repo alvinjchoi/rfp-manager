@@ -1,3 +1,4 @@
+import { getRfpById } from "@/lib/rfps/repository";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiAuth } from "@/lib/auth/server";
@@ -7,7 +8,7 @@ import { getExportReadiness } from "@/lib/export/proposal";
 export const dynamic = "force-dynamic";
 
 const reorderSchema = z.object({
-  sectionIds: z.array(z.string().min(1)).min(1).max(200),
+  sectionIds: z.array(z.string().min(1)).min(1).max(2000),
 });
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -35,6 +36,6 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   const sections = reorderProposalSections(id, parsed.data.sectionIds);
   return NextResponse.json({
     sections,
-    readiness: getExportReadiness(sections),
+    readiness: getExportReadiness(sections, getRfpById(id) ?? undefined),
   });
 }

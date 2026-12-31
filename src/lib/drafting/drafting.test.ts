@@ -8,7 +8,7 @@ import type { LlmClient } from "@/lib/llm";
 import { createRfpRecord } from "@/lib/rfps/repository";
 import { scoreRfpRequirements } from "@/lib/scoring/match";
 import { generateProposalDraft } from "./generator";
-import { reorderProposalSections, updateProposalSection } from "./repository";
+import { listProposalSections, reorderProposalSections, updateProposalSection } from "./repository";
 import { validateDraftMarkdown } from "./validator";
 
 const tempDirs: string[] = [];
@@ -255,4 +255,103 @@ describe("draft validator and generator", () => {
     expect(large.sections.some((s) => s.title.includes("Subcontracting"))).toBe(true);
     expect(large.sections.some((s) => s.title.includes("Section L/M"))).toBe(true);
   });
+});
+
+describe("draft regeneration", () => {
+  function setup() {
+    const handle = createTestDb();
+    const rfp = createRfpRecord({
+      title: "Public archive",
+      rawText: "Initial terms. " + ".".repeat(16500) + "\nAddendum Q&A\nElectronic bids need no hard copies.\n" + ".".repeat(11000),
+      requirements: [
+        { text: "Provide full text search over archive records.", mandatory: true },
+      ],
+    }, handle);
+    const generateText = vi.fn<LlmClient["generateText"]>(async ({ messages }) =>
+      messages[1]!.content.includes("Requirement REQ-1")
+        ? "We propose indexing the archive. Test an exact phrase and a zero-result query."
+        : "Plan for " + messages[0]!.content.slice(-80),
+    );
+    const client: LlmClient = { provider: "openai_compatible", model: "mock", generateText, generateJson: vi.fn() };
+    return { id: rfp.id, handle, client, generateText };
+  }
+
+  it("commits the current tier only and preserves authored sections when the shape changes", async () => {
+    const { id, handle, client } = setup();
+    const large = await generateProposalDraft(id, { handle, tier: "large", client });
+    const small = await generateProposalDraft(id, { handle, tier: "small", client });
+    expect(listProposalSections(id, handle)).toEqual(small.sections);
+    expect(small.sections).toHaveLength(3);
+    expect(small.sections.some((s) => s.id === large.sections[1]!.id)).toBe(false);
+    updateProposalSection(id, small.sections[0]!.id, { bodyMarkdown: "Approved introduction" }, handle);
+    updateProposalSection(id, small.sections[1]!.id, { bodyMarkdown: "Approved scope" }, handle);
+    const next = await generateProposalDraft(id, { handle, tier: "large", client });
+    expect(next.sections[0]?.bodyMarkdown).toBe("Approved introduction");
+    expect(next.sections.find(s => s.bodyMarkdown === "Approved scope")?.excluded).toBe(true);
+    expect(next.sections.filter(s => !s.excluded)).toHaveLength(7);
+    expect(next.warning).toMatch(/preserved/i);
+  });
+
+  it("uses clarifications and writes a proposed, review-gated answer without evidence", async () => {
+    const { id, handle, client, generateText } = setup();
+    const result = await generateProposalDraft(id, { handle, client });
+    expect(generateText).toHaveBeenCalledTimes(6);
+    for (const [{ messages }] of generateText.mock.calls) {
+      expect(messages[1]?.content).toContain("Electronic bids need no hard copies.");
+    }
+    const answer = result.sections.find(s => s.kind === "requirement_answer")!;
+    expect(answer.bodyMarkdown).toContain("indexing the archive");
+    expect(answer.gapCount).toBeGreaterThan(0);
+    expect(result.warning).toMatch(/review/i);
+    expect(result.sections.at(-1)?.bodyMarkdown).not.toMatch(/Form A|SOC 2|VPAT/);
+  });
+
+  it("leaves prior content intact on provider failure, empty output or a concurrent edit", async () => {
+    const { id, handle, client, generateText } = setup();
+    const original = await generateProposalDraft(id, { handle, tier: "large", client });
+    generateText.mockResolvedValueOnce("New opening").mockRejectedValueOnce(new Error("Provider failed"));
+    await expect(generateProposalDraft(id, { handle, client })).rejects.toThrow();
+    expect(listProposalSections(id, handle)).toEqual(original.sections);
+    generateText.mockResolvedValueOnce("   ");
+    await expect(generateProposalDraft(id, { handle, client })).rejects.toThrow();
+    expect(listProposalSections(id, handle)).toEqual(original.sections);
+    generateText.mockImplementationOnce(async () => {
+      updateProposalSection(id, original.sections[1]!.id, { bodyMarkdown: "Concurrent edit" }, handle);
+      return "Another opening";
+    });
+    await expect(generateProposalDraft(id, { handle, client })).rejects.toThrow(/changed/i);
+    const reloaded = listProposalSections(id, handle);
+    expect(reloaded[0]).toEqual(original.sections[0]);
+    expect(reloaded[1]?.bodyMarkdown).toBe("Concurrent edit");
+  });
+
+  it("rolls back earlier writes if inserting a later section fails", async () => {
+    const { id, handle, client } = setup();
+    const original = await generateProposalDraft(id, { handle, tier: "small", client });
+    handle.sqlite.exec("CREATE TRIGGER reject_answer BEFORE INSERT ON proposal_sections WHEN NEW.kind='requirement_answer' BEGIN SELECT RAISE(ABORT, 'failed insert'); END;");
+    await expect(generateProposalDraft(id, { handle, tier: "large", client })).rejects.toThrow("failed insert");
+    expect(listProposalSections(id, handle)).toEqual(original.sections);
+  });
+});
+
+it("protects pre-migration text on upgrade, including edits made before provenance tracking", async () => {
+  const migrations = fs.mkdtempSync(path.join(os.tmpdir(), "draft-migrations-"));
+  tempDirs.push(migrations);
+  fs.cpSync(path.resolve("src/db/migrations"), migrations, { recursive: true });
+  const journal = path.join(migrations, "meta/_journal.json");
+  const data = JSON.parse(fs.readFileSync(journal, "utf8"));
+  data.entries = data.entries.slice(0, 5);
+  fs.writeFileSync(journal, JSON.stringify(data));
+  const handle = openDatabase(":memory:");
+  handles.push(handle);
+  applyMigrations(handle, migrations);
+  const rfp = createRfpRecord({ title: "Upgrade test" }, handle);
+  handle.sqlite.prepare(`INSERT INTO proposal_sections
+    (id, rfp_id, kind, title, body_markdown, updated_at)
+    VALUES ('legacy', ?, 'executive_summary', 'Introduction', 'Original text', 1)`).run(rfp.id);
+  applyMigrations(handle);
+  applyMigrations(handle);
+  const result = await generateProposalDraft(rfp.id, { handle, tier: "small" });
+  expect(result.sections[0]).toMatchObject({ id: "legacy", bodyMarkdown: "Original text" });
+  expect(handle.sqlite.pragma("foreign_key_check")).toEqual([]);
 });

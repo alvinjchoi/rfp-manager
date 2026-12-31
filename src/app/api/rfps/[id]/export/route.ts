@@ -11,8 +11,11 @@ import {
   buildProposalMarkdown,
   buildRequirementsMatrixCsv,
   buildRequirementsMatrixMarkdown,
+  getExportReadiness,
+  proposalContents,
   type ProposalTheme,
 } from "@/lib/export/proposal";
+import { readContentsPages, renderPdf } from "@/lib/export/paginate";
 import { getRfpById } from "@/lib/rfps/repository";
 
 export const dynamic = "force-dynamic";
@@ -74,34 +77,20 @@ export async function GET(request: NextRequest, context: RouteContext) {
         },
       });
     }
-    case "pdf-html": {
-      const autoPrint = request.nextUrl.searchParams.get("print") === "1";
-      const rawTheme = request.nextUrl.searchParams.get("theme");
-      const clean = request.nextUrl.searchParams.get("clean") === "1";
-      const theme: ProposalTheme =
-        rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
-      const brand = loadBrandConfig();
-      const html = buildPrintableProposalHtml(rfp, sections, autoPrint, theme, {
-        clean,
-        brand,
-      });
-      return new NextResponse(html, {
-        status: 200,
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "x-content-type-options": "nosniff",
-        },
-      });
-    }
+    case "toc":
+    case "pdf-html":
     case "pdf": {
       const rawTheme = request.nextUrl.searchParams.get("theme");
       const download = request.nextUrl.searchParams.get("download") === "1";
-      const clean = request.nextUrl.searchParams.get("clean") === "1";
+      const clean = format !== "toc" && (
+        request.nextUrl.searchParams.get("draft") !== "1" ||
+        request.nextUrl.searchParams.get("clean") === "1"
+      );
       const volume = request.nextUrl.searchParams.get("volume") ?? "all";
       const theme: ProposalTheme =
         rawTheme === "technical" || rawTheme === "classic" ? rawTheme : "executive";
 
-      if (volume === "attachments") {
+      if (volume === "attachments" && format === "pdf") {
         const selected = listLibraryAttachments().filter((att) => att.includeByDefault);
         if (selected.length === 0) {
           return NextResponse.json(
@@ -112,9 +101,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
         const { PDFDocument } = await import("pdf-lib");
         const empty = await PDFDocument.create();
         const merged = await mergeProposalPdfWithAttachments(
-          await empty.save(),
+          await empty.save({ addDefaultPage: false }),
           selected,
         );
+        if (merged.mergedCount !== selected.length) {
+          return NextResponse.json({ error: "A selected attachment is missing or unreadable." }, { status: 422 });
+        }
         return new NextResponse(new Uint8Array(merged.bytes), {
           status: 200,
           headers: {
@@ -124,6 +116,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
         });
       }
 
+      // Validate the whole bid before filtering a submission into volumes.
+      const readiness = getExportReadiness(sections, rfp);
+      if (clean && !readiness.ready) {
+        return NextResponse.json({
+          error: "Submission blocked. Resolve the open issues in the proposal review panel.",
+          issues: readiness.issues.length,
+        }, { status: 422 });
+      }
       const isCostSection = (title: string) =>
         /commercial|cost volume|pricing/i.test(title);
       const filteredSections =
@@ -140,68 +140,70 @@ export async function GET(request: NextRequest, context: RouteContext) {
           : volume === "cost"
             ? "COST PROPOSAL"
             : "PROPOSAL RESPONSE";
-      const brand = loadBrandConfig();
-
-      const html = buildPrintableProposalHtml(
-        rfpForVolume,
-        filteredSections,
-        false,
-        theme,
-        { clean, brand, volumeTitle },
-      ).replace(/<div class="no-print">[\s\S]*?<\/div>/, "");
-      const browserBaseUrl = process.env.BROWSER_FETCH_URL?.trim();
-      if (browserBaseUrl) {
-        try {
-          const pdfRes = await fetch(new URL("/pdf", browserBaseUrl).toString(), {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ html }),
-            signal: AbortSignal.timeout(25_000),
-          });
-          if (pdfRes.ok) {
-            let outputBytes = new Uint8Array(await pdfRes.arrayBuffer());
-            const includeAttachments =
-              volume === "all" &&
-              request.nextUrl.searchParams.get("includeAttachments") === "1";
-            if (includeAttachments) {
-              const selected = listLibraryAttachments().filter(
-                (att) => att.includeByDefault,
-              );
-              if (selected.length > 0) {
-                const merged = await mergeProposalPdfWithAttachments(
-                  outputBytes,
-                  selected,
-                );
-                outputBytes = new Uint8Array(merged.bytes);
-              }
-            }
-            const suffix = volume === "all" ? "proposal" : volume;
-            return new NextResponse(outputBytes, {
-              status: 200,
-              headers: {
-                "content-type": "application/pdf",
-                "content-disposition": `${download ? "attachment" : "inline"}; filename="${slug}-${suffix}.pdf"`,
-              },
-            });
-          }
-        } catch (err) {
-          console.error("Headless PDF render failed, falling back to print HTML:", err);
-        }
+      const count = proposalContents(rfpForVolume, filteredSections).length;
+      if (!filteredSections.some((s) => !s.excluded)) {
+        return NextResponse.json({ error: "This volume has no included sections." }, { status: 422 });
       }
-      const fallbackHtml = buildPrintableProposalHtml(
-        rfpForVolume,
-        filteredSections,
-        true,
-        theme,
-        { clean, brand, volumeTitle },
+
+      const brand = loadBrandConfig();
+      const build = (pages?: number[]) => buildPrintableProposalHtml(
+        rfpForVolume, filteredSections, false, theme, { clean, brand, volumeTitle, pages },
       );
-      return new NextResponse(fallbackHtml, {
-        status: 200,
+      const renderer = process.env.BROWSER_FETCH_URL?.trim();
+      const printView = (html: string) => new NextResponse(html, {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
         },
       });
+      if (!renderer && !clean && format === "pdf-html") return printView(build());
+      if (!renderer) {
+        return NextResponse.json({ error: "PDF pagination needs the browser service." }, { status: 503 });
+      }
+      try {
+        const first = await renderPdf(renderer, build());
+        const pages = await readContentsPages(first, count);
+        if (format === "toc") {
+          return NextResponse.json({ pages }, { headers: { "cache-control": "no-store" } });
+        }
+        const html = build(pages);
+        if (format === "pdf-html" && (!clean || !rfp.maxPages)) return printView(html);
+        let bytes = await renderPdf(renderer, html);
+        const verified = await readContentsPages(bytes, count);
+        if (pages.some((page, i) => page !== verified[i])) {
+          throw new Error("Proposal pagination changed between passes");
+        }
+        if (volume === "all" && request.nextUrl.searchParams.get("includeAttachments") === "1") {
+          const selected = listLibraryAttachments().filter((att) => att.includeByDefault);
+          if (selected.length) {
+            const merged = await mergeProposalPdfWithAttachments(bytes, selected);
+            if (merged.mergedCount !== selected.length) throw new Error("Missing selected attachments");
+            bytes = new Uint8Array(merged.bytes);
+          }
+        }
+        if (clean && rfp.maxPages) {
+          const { PDFDocument } = await import("pdf-lib");
+          const actual = (await PDFDocument.load(bytes)).getPageCount();
+          if (actual > rfp.maxPages) {
+            return NextResponse.json({
+              error: `This file has ${actual} pages. The recorded limit is ${rfp.maxPages}. Check the scope of the limit and revise the draft before exporting.`,
+            }, { status: 422 });
+          }
+        }
+        if (format === "pdf-html") return printView(html);
+        const suffix = volume === "technical" || volume === "cost" ? volume : "proposal";
+        return new NextResponse(bytes, {
+          headers: {
+            "content-type": "application/pdf",
+            "cache-control": "no-store",
+            "content-disposition": `${download ? "attachment" : "inline"}; filename="${slug}-${suffix}${clean ? "" : "-draft"}.pdf"`,
+          },
+        });
+      } catch (error) {
+        console.error("Proposal PDF export failed", error);
+        return NextResponse.json({ error: "Could not verify the PDF pages or attachments. Check the renderer and retry." }, { status: 503 });
+      }
     }
     default:
       return NextResponse.json(

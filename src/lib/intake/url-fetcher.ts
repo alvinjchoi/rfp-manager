@@ -1,3 +1,4 @@
+import { MAX_SOURCE_CHARS } from "./status";
 import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
@@ -135,7 +136,7 @@ async function tryBrowserFallback(
         note: data.note || "Page requires login or human verification.",
       };
     }
-    const text = (data.text ?? "").trim().slice(0, 24_000);
+    const text = (data.text ?? "").trim().slice(0, MAX_SOURCE_CHARS + 1);
     if (text.length < MIN_READABLE_CHARS) return baseResult;
 
     const finalParsed = new URL(data.finalUrl || rawUrl);
@@ -422,7 +423,7 @@ export function extractHtmlMetadata(
       return {
         title: (ldTitle || ogTitle || titleTag || deriveTitleFromUrl(url)).slice(0, 200),
         description: description ? description.slice(0, 500) : null,
-        text: descText.slice(0, 24_000),
+        text: descText.slice(0, MAX_SOURCE_CHARS + 1),
         source: "structured",
         doubtful: false,
       };
@@ -445,7 +446,7 @@ export function extractHtmlMetadata(
     root.querySelector("body") ??
     root;
 
-  const text = textOfNode(main).slice(0, 24_000);
+  const text = textOfNode(main).slice(0, MAX_SOURCE_CHARS + 1);
   const linkChars = main
     .querySelectorAll("a")
     .reduce(
@@ -587,6 +588,17 @@ export async function fetchRfpUrl(
   rawUrl: string,
   options: FetchUrlOptions = {},
 ): Promise<FetchedPageResult> {
+  const result = await fetchSource(rawUrl, options);
+  if (result.text.length <= MAX_SOURCE_CHARS) return result;
+  return {
+    ...result,
+    text: result.text.slice(0, MAX_SOURCE_CHARS),
+    status: "partial",
+    note: "Source truncated at 500,000 characters. Review remaining clauses in the original document.",
+  };
+}
+
+async function fetchSource(rawUrl: string, options: FetchUrlOptions): Promise<FetchedPageResult> {
   const initialUrl = normalizeHttpUrl(rawUrl);
   const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
@@ -693,7 +705,7 @@ export async function fetchRfpUrl(
           .replace(/\s+\n/g, "\n")
           .replace(/\n{3,}/g, "\n\n")
           .trim()
-          .slice(0, 24_000);
+          .slice(0, MAX_SOURCE_CHARS + 1);
         const firstHeading = pdfText
           .split("\n")
           .map((line) => line.trim())
@@ -738,7 +750,7 @@ export async function fetchRfpUrl(
       contentType?.includes("text/plain") ||
       contentType?.includes("text/markdown")
     ) {
-      const text = decodeBuffer(response.body, contentType).slice(0, 24_000);
+      const text = decodeBuffer(response.body, contentType).slice(0, MAX_SOURCE_CHARS + 1);
       const firstLine = text.split("\n").find((l) => l.trim().length > 0)?.trim();
       return {
         finalUrl: currentUrl.toString(),

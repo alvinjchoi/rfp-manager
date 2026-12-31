@@ -234,3 +234,36 @@ describe("extractRfpDraftFromFetchedPage", () => {
     expect(inferRfpSize("Municipal software platform implementation and training", 7, 36)).toBe("medium");
   });
 });
+
+describe("complete solicitation intake", () => {
+  it("reads requirements and dated updates beyond the first 28k characters", async () => {
+    const generateJson = vi.fn().mockImplementation((prompt, schema) => {
+      const source = prompt.messages[1].content;
+      return schema.parse({
+        title: "Agency portal",
+        requirements: source.includes("OAuth 2.1") ? ["Support OAuth 2.1 sign in"] : [],
+      });
+    });
+    const client: LlmClient = { provider: "gemini", model: "mock", generateText: vi.fn(), generateJson };
+    const result = await extractRfpDraftFromFetchedPage({
+      ...baseFetched,
+      text: "Solicitation text. ".repeat(2400) + "\nSupport OAuth 2.1 sign in.\nProposals are due by January 15, 2027",
+    }, { client });
+    expect(result.draft.requirements.map(r => r.text)).toEqual(["Support OAuth 2.1 sign in"]);
+    expect(result.draft.dueDate).toBe("2027-01-15");
+  });
+
+  it("flags an empty analysis even if metadata is present", async () => {
+    const client: LlmClient = { provider: "gemini", model: "mock", generateText: vi.fn(),
+      generateJson: vi.fn().mockResolvedValue({ title: "Agency portal", requirements: [], isRfp: true }) };
+    const result = await extractRfpDraftFromFetchedPage(baseFetched, { client });
+    expect(result.warning).toMatch(/no requirements/i);
+    expect(result.draft.nextAction).not.toBe("Finish draft");
+  });
+
+  it("treats wrapped labels, response deadlines and a one-page cap as explicit", () => {
+    expect(extractHeuristicMetadata("Question deadline:\nJanuary 6, 2027\nProposals must be received by February 1, 2027", "Portal"))
+      .toMatchObject({ qaDeadline: "2027-01-06", dueDate: "2027-02-01" });
+    expect(inferMaxPages("Response limited to 1 page.")).toBe(1);
+  });
+});

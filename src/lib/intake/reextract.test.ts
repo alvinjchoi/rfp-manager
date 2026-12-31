@@ -148,7 +148,8 @@ describe("reextract helpers", () => {
     expect(patch.dueDate).toBe("2027-01-03");
     expect(patch.qaDeadline).toBe("2026-12-28");
     expect(patch.summary).toBe("Short note.\n\nSheet stage: Qualify");
-    expect(patch.fetchNote).toBe("Used supporting link.");
+    expect(patch.fetchNote).toContain("Saved 2027-01-03, source says 2027-09-09");
+    expect(patch.fetchNote).toContain("Used supporting link.");
     expect(patch.rawText).toContain("Detailed requirements");
   });
 

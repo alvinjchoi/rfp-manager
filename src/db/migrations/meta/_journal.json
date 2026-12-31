@@ -36,6 +36,13 @@
       "when": 1798603000000,
       "tag": "0004_rfp_size_and_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798707270198,
+      "tag": "0005_section_manual_edit",
+      "breakpoints": true
     }
   ]
 }

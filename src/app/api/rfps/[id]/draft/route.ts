@@ -33,7 +33,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   const sections = listProposalSections(id);
   return NextResponse.json({
     sections,
-    readiness: getExportReadiness(sections),
+    readiness: getExportReadiness(sections, rfp),
     job: getLatestDraftJob(id),
   });
 }
@@ -48,6 +48,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "RFP not found" }, { status: 404 });
   }
 
+  if (["submitted", "won", "lost"].includes(rfp.stage)) {
+    return NextResponse.json(
+      { error: "Create a working draft before regenerating a submitted or closed proposal." },
+      { status: 409 },
+    );
+  }
   const isAsync = request.nextUrl.searchParams.get("async") === "1";
   const tier = parseTier(request.nextUrl.searchParams.get("tier"), rfp.rfpSize ?? "medium");
 
@@ -71,9 +77,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       .then((result) => {
         updateDraftJob(job.id, {
           status: "completed",
-          completedSteps: result.sections.length,
-          totalSteps: result.sections.length,
-          currentLabel: "Done",
+          completedSteps: estTotal,
+          totalSteps: estTotal,
+          currentLabel: result.warning ? "Review required" : "Done",
           usedLlm: result.usedLlm,
           warning: result.warning,
           finishedAt: Date.now(),
@@ -97,7 +103,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     });
     return NextResponse.json({
       sections: result.sections,
-      readiness: getExportReadiness(result.sections),
+      readiness: getExportReadiness(result.sections, rfp),
       usedLlm: result.usedLlm,
       warning: result.warning,
     });

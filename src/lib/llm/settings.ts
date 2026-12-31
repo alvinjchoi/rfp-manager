@@ -1,3 +1,4 @@
+import { sameEndpoint } from "./endpoints";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDatabase, type DatabaseHandle } from "@/db";
@@ -20,8 +21,12 @@ export const updateLlmSettingsSchema = z.object({
         .trim()
         .url("Enter a valid http(s) URL")
         .refine(
-          (val) => val.startsWith("http://") || val.startsWith("https://"),
-          "URL must start with http:// or https://",
+          (val) => {
+            if (!URL.canParse(val)) return false;
+            const url = new URL(val);
+            return /^https?:\/\//.test(val) && !url.username && !url.password && !/[?#]/.test(val);
+          },
+          "Use an HTTP(S) base URL without credentials, query or fragment.",
         ),
       z.literal(""),
       z.null(),
@@ -49,7 +54,7 @@ function buildApiKeyHint(apiKey: string | undefined): string | null {
   if (!apiKey) return null;
   const trimmed = apiKey.trim();
   if (!trimmed) return null;
-  if (trimmed.length <= 6) return "••••••";
+  if (trimmed.length <= 7) return "••••••";
   return `${trimmed.slice(0, 3)}••••${trimmed.slice(-4)}`;
 }
 
@@ -103,27 +108,7 @@ export function saveLlmSettings(
   handle: DatabaseHandle = getDatabase(),
   env: Record<string, string | undefined> = process.env,
 ): PublicLlmSettings {
-  const parsed = updateLlmSettingsSchema.parse(rawInput);
-  const existing = loadLlmSettingsRecord(handle, env);
-
-  let apiKey: string | undefined;
-  if (parsed.clearApiKey) {
-    apiKey = undefined;
-  } else if (parsed.apiKey && parsed.apiKey.length > 0) {
-    apiKey = parsed.apiKey;
-  } else if (existing.config.provider === parsed.provider) {
-    // Preserve saved key when user updates model/base URL without re-entering the secret.
-    apiKey = existing.config.apiKey;
-  } else {
-    apiKey = undefined;
-  }
-
-  const nextConfig: LlmConfig = {
-    provider: parsed.provider,
-    baseUrl: parsed.baseUrl,
-    model: parsed.model,
-    apiKey,
-  };
+  const nextConfig = resolveLlmTestConfig(rawInput, handle, env);
   const updatedAt = Date.now();
 
   handle.db
@@ -162,7 +147,7 @@ export function resolveLlmTestConfig(
     apiKey = undefined;
   } else if (parsed.apiKey && parsed.apiKey.length > 0) {
     apiKey = parsed.apiKey;
-  } else if (existing.config.provider === parsed.provider) {
+  } else if (sameEndpoint(existing.config, parsed)) {
     apiKey = existing.config.apiKey;
   }
 

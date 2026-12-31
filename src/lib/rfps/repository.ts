@@ -94,7 +94,8 @@ function toRfpListItem(
     qaDeadline: row.qaDeadline,
     sourceUrl: row.sourceUrl,
     supportingUrl: row.supportingUrl,
-    fetchStatus: row.fetchStatus ?? "manual",
+    fetchStatus: !stats?.total && row.fetchStatus === "ok" && /did not look like an RFP|login wall/i.test(row.fetchNote ?? "")
+      ? "partial" : row.fetchStatus ?? "manual",
     fetchNote: row.fetchNote,
     docsReady: row.docsReady,
     summary: row.summary,

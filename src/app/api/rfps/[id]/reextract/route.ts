@@ -3,11 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDatabase } from "@/db";
 import { requirementFacts, requirements } from "@/db/schema";
 import { requireApiAuth } from "@/lib/auth/server";
-import { extractRfpDraftFromFetchedPage } from "@/lib/intake/extract";
 import {
   mergeReextractedRfpPatch,
-  pickBetterExtraction,
-  shouldTrySupportingUrl,
+  analyzeLinks,
 } from "@/lib/intake/reextract";
 import { fetchRfpUrl, type FetchedPageResult } from "@/lib/intake/url-fetcher";
 import {
@@ -69,38 +67,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     };
   }
 
-  const primaryExtract = await extractRfpDraftFromFetchedPage(fetched, {
-    expectedTitle: existing.title,
-  });
-  let chosen = {
-    fetched,
-    ...primaryExtract,
-    label: "source" as const,
-  } as {
-    fetched: FetchedPageResult;
-    draft: typeof primaryExtract.draft;
-    usedLlm: boolean;
-    warning: string | null;
-    label: "source" | "supporting";
-  };
-
-  if (
-    shouldTrySupportingUrl(existing, fetched, primaryExtract.draft) &&
-    existing.supportingUrl
-  ) {
-    const supportFetched = await fetchRfpUrl(existing.supportingUrl);
-    if (supportFetched.text.trim().length > 0 || supportFetched.status === "ok") {
-      const supportExtract = await extractRfpDraftFromFetchedPage(
-        supportFetched,
-        { expectedTitle: existing.title },
-      );
-      chosen = pickBetterExtraction(chosen, {
-        fetched: supportFetched,
-        ...supportExtract,
-        label: "supporting",
-      });
-    }
-  }
+  const chosen = await analyzeLinks(fetched, existing.sourceUrl, existing.supportingUrl, existing.title);
 
   const patch = mergeReextractedRfpPatch(existing, chosen);
   const updated = updateRfp(id, patch);
@@ -108,7 +75,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const hasValidReqs =
     chosen.draft.isRfp !== false && chosen.draft.requirements.length > 0;
 
-  if (hasValidReqs && (replace || existing.requirements.length === 0)) {
+  const incomplete = Boolean(chosen.warning) || chosen.fetched.status === "partial" || chosen.fetched.status === "failed";
+  const preserve = incomplete && existing.requirements.length > 0;
+  if (hasValidReqs && !preserve && (replace || existing.requirements.length === 0)) {
     if (replace) clearRequirementsForRfp(id);
     for (const req of chosen.draft.requirements) {
       addRequirement(id, {
@@ -120,14 +89,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
       });
     }
     await scoreRfpRequirements(id);
-  } else if (clearIfNotRfp && chosen.draft.isRfp === false) {
+  } else if (clearIfNotRfp && chosen.fetched.status === "ok" && chosen.draft.isRfp === false) {
     clearRequirementsForRfp(id);
   }
 
   return NextResponse.json({
     rfp: getRfpById(id) ?? updated,
     usedLlm: chosen.usedLlm,
-    warning: chosen.warning,
+    warning: preserve && !clearIfNotRfp
+      ? `${chosen.warning || chosen.fetched.note || "Source incomplete."} Previous requirements were kept.`
+      : patch.fetchNote?.startsWith("Check ") ? patch.fetchNote : chosen.warning,
     sourceUsed: chosen.label,
     isRfp: chosen.draft.isRfp !== false,
   });

@@ -46,6 +46,11 @@ export async function POST(request: NextRequest) {
       temperature: 0,
       maxTokens: 128,
     });
+    if (!reply.trim()) {
+      throw new LlmError(client.provider, "The provider returned an empty reply.", {
+        hint: "Check the model's chat support and output limit, then retry.",
+      });
+    }
     const latencyMs = Date.now() - startedAt;
 
     return NextResponse.json({
@@ -53,7 +58,7 @@ export async function POST(request: NextRequest) {
       provider: client.provider,
       model: client.model,
       latencyMs,
-      reply: reply.trim().slice(0, 120),
+      reply: (config.apiKey ? reply.replaceAll(config.apiKey, "[redacted]") : reply).trim().slice(0, 120),
     });
   } catch (error) {
     const latencyMs = Date.now() - startedAt;

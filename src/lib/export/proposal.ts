@@ -7,47 +7,9 @@ import {
   tokenizeInlineMarkdown,
 } from "./markdown";
 
-export interface ExportReadiness {
-  totalGaps: number;
-  unknownCitations: string[];
-  unverifiedCitations: string[];
-  uncitedSentences: number;
-  ready: boolean;
-}
+import { getExportReadiness, previewText } from "./review";
 
-export function getExportReadiness(
-  sections: ProposalSectionRecord[],
-  rfp?: Pick<RfpDetail, "requirements">,
-): ExportReadiness {
-  const included = sections.filter((section) => !section.excluded);
-  const reqRefCodes = new Set(
-    (rfp?.requirements ?? []).map((r) => r.refCode.trim().toUpperCase()),
-  );
-  const unknown = new Set<string>();
-  const unverified = new Set<string>();
-  let totalGaps = 0;
-  let uncitedSentences = 0;
-
-  for (const section of included) {
-    totalGaps += section.gapCount;
-    uncitedSentences += section.uncitedSentences;
-    for (const code of section.unknownCodes) {
-      // Requirement reference codes (e.g., [EL-01], [TEC-05]) are valid cross-references.
-      if (!reqRefCodes.has(code.trim().toUpperCase())) {
-        unknown.add(code);
-      }
-    }
-    for (const code of section.unverifiedCodes) unverified.add(code);
-  }
-
-  return {
-    totalGaps,
-    unknownCitations: Array.from(unknown).sort(),
-    unverifiedCitations: Array.from(unverified).sort(),
-    uncitedSentences,
-    ready: totalGaps === 0 && unknown.size === 0 && included.length > 0,
-  };
-}
+export { getExportReadiness, type ExportReadiness } from "./review";
 
 function escapeCsvCell(raw: string): string {
   const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
@@ -189,7 +151,7 @@ function renderInlineToHtml(text: string): string {
     .map((token) => {
       switch (token.type) {
         case "gap":
-          return `<span class="gap">${escapeHtml(token.label)}</span>`;
+          return "Pending review";
         case "cite":
           return `<code class="cite">[${escapeHtml(token.codes)}]</code>`;
         case "bold":
@@ -376,14 +338,14 @@ const COMPLIANCE_LABEL: Record<string, string> = {
   covered: "Meets",
   pass: "Pass",
   partial: "Partial",
-  gap: "Gap",
+  gap: "Unresolved",
   fail: "Non-compliant",
   unverified: "Verify",
   unreviewed: "Pending",
 };
 
 export interface PrintableProposalOptions {
-  /** Hide internal draft review banner and gap counts for clean submission PDFs. */
+  pages?: number[];
   clean?: boolean;
   /** Optional vendor branding / logo loaded from Brand Settings (never hardcoded). */
   brand?: BrandConfig | null;
@@ -394,7 +356,6 @@ export interface PrintableProposalOptions {
 // Both surfaces use the same escaped markup. Screen units scale from an 816px-wide Letter page.
 export function buildProposalCover(
   rfp: RfpDetail,
-  readiness: ExportReadiness,
   theme: ProposalTheme,
   options?: PrintableProposalOptions,
 ) {
@@ -420,10 +381,6 @@ export function buildProposalCover(
     ? `${brand.companyName.toUpperCase()}  /  PROPOSAL`
     : "PROPOSAL RESPONSE";
   const coverDate = formatCoverDate(rfp.dueDate);
-  const statusLine = readiness.ready
-    ? "Ready for Submission"
-    : `${readiness.totalGaps} open item(s) to confirm`;
-
   const css = `
     .cover { font-family: ${palette.font}; line-height: 1.5; overflow-wrap: anywhere; position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 8.5in; height: 11in; --u: 1px; margin: 0 auto; background: ${palette.coverBg}; color: #f8fafc; overflow: hidden; page-break-after: always; break-after: page; }
     @media screen {
@@ -453,7 +410,7 @@ export function buildProposalCover(
       ${coverBrandMark}
     </div>
     <div class="cover-center">
-      <div class="cover-eyebrow">${clean ? "FORMAL SUBMISSION  ·  VOLUME 01" : escapeHtml(statusLine.toUpperCase())}</div>
+      <div class="cover-eyebrow">${clean ? "FORMAL SUBMISSION  ·  VOLUME 01" : "DRAFT FOR REVIEW"}</div>
       <h1>${escapeHtml(volumeTitle)}</h1>
       <div class="cover-rule"></div>
       <div class="cover-project">${escapeHtml(rfp.title)}</div>
@@ -472,6 +429,20 @@ export function buildProposalCover(
   return { css, html };
 }
 
+export function proposalContents(rfp: RfpDetail, sections: ProposalSectionRecord[]) {
+  const included = sections.filter((s) => !s.excluded);
+  const body = included.filter((s) => !isAttachmentBSection(s));
+  const trailing = included.filter(isAttachmentBSection);
+  return [
+    ...body.map((section, i) => ({ num: String(i + 1).padStart(2, "0"), section })),
+    ...(rfp.requirements.length ? [{ num: "A", section: null }] : []),
+    ...trailing.map((section, i) => ({ num: i ? `B${i + 1}` : "B", section })),
+  ].map(({ num, section }, i) => ({
+    num, section, anchor: `entry-${i}`,
+    title: section ? shortTocTitle(section.title) : "Requirements Traceability Matrix",
+  }));
+}
+
 export function buildPrintableProposalHtml(
   rfp: RfpDetail,
   sections: ProposalSectionRecord[],
@@ -481,36 +452,10 @@ export function buildPrintableProposalHtml(
 ): string {
   const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.executive;
   const clean = Boolean(options?.clean);
-  const readiness = getExportReadiness(sections, rfp);
-  const cover = buildProposalCover(rfp, readiness, theme, options);
-  const included = sections.filter((section) => !section.excluded);
-
-  // Order Attachment A (RTM) ahead of Attachment B (Submission Readiness Checklist).
-  const bodySections = included.filter((section) => !isAttachmentBSection(section));
-  const trailingSections = included.filter(isAttachmentBSection);
-
-  const tocEntries: Array<{ num: string; title: string; meta: string }> = [
-    ...bodySections.map((s, idx) => ({
-      num: String(idx + 1).padStart(2, "0"),
-      title: shortTocTitle(s.title),
-      meta: clean ? "Section" : s.gapCount > 0 ? `${s.gapCount} gap` : "Ready",
-    })),
-    ...(rfp.requirements.length > 0
-      ? [
-          {
-            num: "A",
-            title: "Requirements Traceability Matrix",
-            meta: `${rfp.requirements.length} items`,
-          },
-        ]
-      : []),
-    ...trailingSections.map((s, idx) => ({
-      num: idx === 0 ? "B" : `B${idx + 1}`,
-      title: shortTocTitle(s.title),
-      meta: clean ? "Attachment" : s.gapCount > 0 ? `${s.gapCount} gap` : "Ready",
-    })),
-  ];
-
+  if (clean && !getExportReadiness(sections, rfp).ready) throw new Error("Resolve review issues before exporting a submission.");
+  const cover = buildProposalCover(rfp, theme, options);
+  const tocEntries = proposalContents(rfp, sections);
+  const pageNumbers = options?.pages;
   const compactToc = tocEntries.length > 26;
   const tocHtml =
     tocEntries.length > 0
@@ -520,18 +465,18 @@ export function buildPrintableProposalHtml(
         <ol>
           ${tocEntries
             .map(
-              (entry) =>
-                `<li><span class="toc-num">${escapeHtml(entry.num)}</span><span class="toc-title">${escapeHtml(entry.title)}</span><span class="toc-dots"></span><span class="toc-meta">${escapeHtml(entry.meta)}</span></li>`,
+              (entry, i) =>
+                `<li><span class="toc-num">${escapeHtml(entry.num)}</span><a class="toc-title" href="#${entry.anchor}">${escapeHtml(entry.title)}</a><span class="toc-dots"></span><span class="toc-meta">${pageNumbers?.[i] ?? ""}</span></li>`,
             )
             .join("\n")}
         </ol>
       </nav>`
       : "";
 
-  const renderSection = (section: ProposalSectionRecord) => `
+  const renderSection = (section: ProposalSectionRecord, anchor: string) => `
       <section class="proposal-section">
-        <h2>${escapeHtml(section.title)}</h2>
-        ${renderMarkdownToHtml(section.bodyMarkdown, section.title)}
+        <h2 id="${anchor}">${escapeHtml(section.title)}</h2>
+        ${renderMarkdownToHtml(clean ? section.bodyMarkdown : previewText(section.bodyMarkdown), section.title)}
         ${
           section.citedFactCodes.length > 0
             ? `<p class="sources">Evidence cited: ${section.citedFactCodes
@@ -541,34 +486,32 @@ export function buildPrintableProposalHtml(
         }
       </section>`;
 
-  const sectionsHtml = bodySections.map(renderSection).join("\n");
-  const trailingHtml = trailingSections.map(renderSection).join("\n");
-
-  const matrixHtml =
-    rfp.requirements.length > 0
-      ? `
+  const renderMatrix = (anchor: string) => `
       <section class="proposal-section matrix-section">
         <div class="eyebrow">Attachment A</div>
-        <h2>Requirements Traceability Matrix</h2>
+        <h2 id="${anchor}">Requirements Traceability Matrix</h2>
         <table class="rtm-table">
-          <thead><tr><th>Ref</th><th>Req</th><th>Requirement &amp; Rationale</th><th>Compliance</th><th>Method</th><th>Facts</th></tr></thead>
+          <thead><tr><th>Ref</th><th>Req</th><th>Requirement</th><th>Compliance</th><th>Method</th><th>Facts</th></tr></thead>
           <tbody>
             ${rfp.requirements
               .map(
                 (req) => `<tr>
                   <td class="nowrap"><code>${escapeHtml(req.refCode)}</code></td>
                   <td class="nowrap">${req.mandatory ? "Mandatory" : "Optional"}</td>
-                  <td><strong>${escapeHtml(req.text)}</strong>${req.matchNote ? `<div class="note">${escapeHtml(req.matchNote)}</div>` : ""}</td>
+                  <td><strong>${escapeHtml(req.text)}</strong></td>
                   <td class="nowrap"><span class="pill pill-${escapeHtml(req.matchStatus)}">${escapeHtml(COMPLIANCE_LABEL[req.matchStatus] ?? req.matchStatus)}</span></td>
-                  <td class="nowrap">${req.matchStatus === "covered" || req.matchStatus === "pass" ? "Core" : req.matchStatus === "partial" ? "Custom" : req.matchStatus === "unverified" ? "Verify" : "TBD"}</td>
+                  <td class="nowrap">${req.matchStatus === "covered" || req.matchStatus === "pass" ? "Core" : req.matchStatus === "partial" ? "Custom" : req.matchStatus === "unverified" ? "Verify" : "—"}</td>
                   <td class="nowrap"><code>${escapeHtml(req.matchedFactCodes.join(", ") || "—")}</code></td>
                 </tr>`,
               )
               .join("\n")}
           </tbody>
         </table>
-      </section>`
-      : "";
+      </section>`;
+
+  const sectionsHtml = tocEntries.map(({ section, anchor }) =>
+    section ? renderSection(section, anchor) : renderMatrix(anchor),
+  ).join("\n");
 
   return `<!doctype html>
 <html lang="en">
@@ -581,7 +524,7 @@ export function buildPrintableProposalHtml(
       margin: 0.68in 0.68in 0.7in;
       @top-left { content: "${escapeHtml(rfp.title).replace(/"/g, "'")}"; font-size: 8.5px; color: #64748b; }
       @top-right { content: "${escapeHtml(rfp.issuer ?? "RFP Response").replace(/"/g, "'")}"; font-size: 8.5px; color: #64748b; }
-      @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5px; color: #64748b; }
+      @bottom-right { content: "${clean ? "" : "Draft · "}Page " counter(page) " of " counter(pages); font-size: 8.5px; color: #64748b; }
     }
     @page :first {
       size: letter;
@@ -601,9 +544,9 @@ export function buildPrintableProposalHtml(
     .toc li { display: flex; align-items: baseline; gap: 7px; margin-bottom: 5px; font-size: 10.2px; break-inside: avoid; }
     .toc-compact li { margin-bottom: 2.6px; font-size: 8.4px; line-height: 1.28; }
     .toc-num { width: 20px; flex-shrink: 0; font-family: ui-monospace, monospace; font-size: 0.9em; color: #64748b; font-weight: 600; }
-    .toc-title { font-weight: 600; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
+    .toc-title { text-decoration: none; font-weight: 600; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
     .toc-dots { flex: 1; min-width: 14px; border-bottom: 1px dotted #cbd5e1; transform: translateY(-2px); }
-    .toc-meta { flex-shrink: 0; font-size: 0.9em; color: #64748b; }
+    .toc-meta { flex: 0 0 24px; text-align: right; font-variant-numeric: tabular-nums; font-size: 0.9em; color: #64748b; }
     h2 { font-family: ${palette.headingFont}; font-size: 13.5px; font-weight: 700; color: ${palette.color}; margin: 20px 0 9px; border-bottom: 2px solid ${palette.color}; padding-bottom: 4px; break-after: avoid; page-break-after: avoid; }
     h3 { font-family: ${palette.headingFont}; font-size: 11.4px; font-weight: 700; color: #0f172a; margin: 13px 0 5px; break-after: avoid; page-break-after: avoid; }
     h4 { font-family: ${palette.headingFont}; font-size: 10.6px; font-weight: 700; color: #1e293b; margin: 10px 0 4px; break-after: avoid; page-break-after: avoid; }
@@ -614,12 +557,10 @@ export function buildPrintableProposalHtml(
     hr.section-rule { border: 0; border-top: 1px solid #e2e8f0; margin: 12px 0; }
     pre.diagram { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.6px; line-height: 1.35; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 12px; margin: 8px 0 10px; white-space: pre; overflow: hidden; break-inside: avoid; page-break-inside: avoid; color: #1e293b; }
     blockquote { border-left: 3px solid ${palette.color}; background: #f8fafc; padding: 7px 11px; margin: 8px 0; color: #334155; font-size: 10.1px; break-inside: avoid; page-break-inside: avoid; border-radius: 0 4px 4px 0; }
-    .warning { font-size: 9.2px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 5px; padding: 7px 10px; margin-bottom: 12px; break-inside: avoid; }
     .proposal-section { margin-bottom: 16px; }
     .matrix-section { page-break-before: always; break-before: page; }
-    code.cite { font-family: ui-monospace, monospace; font-size: 0.78em; color: #475569; background: #f1f5f9; padding: 0.5px 3.5px; border-radius: 3px; white-space: nowrap; }
+    code.cite { font-family: ui-monospace, monospace; font-size: 0.78em; color: #475569; white-space: nowrap; }
     code.inline { font-family: ui-monospace, monospace; font-size: 0.88em; color: #0f172a; background: #f1f5f9; padding: 0.5px 3.5px; border-radius: 3px; }
-    span.gap { font-size: 0.86em; font-weight: 600; background: #fef2f2; color: #991b1b; padding: 0.5px 4px; border-radius: 3px; }
     .sources { font-size: 9px; color: #64748b; margin-top: 6px; }
     .sources code { font-family: ui-monospace, monospace; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
     table { width: 100%; border-collapse: collapse; font-size: 9.4px; margin: 7px 0 10px; }
@@ -645,15 +586,8 @@ export function buildPrintableProposalHtml(
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
   ${cover.html}
-  ${
-    !clean && !readiness.ready
-      ? `<div class="warning"><strong>Draft review note:</strong> ${readiness.totalGaps} unresolved [GAP] marker(s)${readiness.unknownCitations.length > 0 ? `, unknown citations: ${escapeHtml(readiness.unknownCitations.join(", "))}` : ""}. Pass <code>?clean=1</code> to hide this note on final submission PDFs.</div>`
-      : ""
-  }
   ${tocHtml}
   ${sectionsHtml || "<p><em>No drafted sections yet.</em></p>"}
-  ${matrixHtml}
-  ${trailingHtml}
   ${autoPrint ? "<script>window.addEventListener('load', () => window.print());</script>" : ""}
 </body>
 </html>`;

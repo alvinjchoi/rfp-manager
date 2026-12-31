@@ -1,3 +1,4 @@
+import { llmBaseUrl } from "./endpoints";
 import type { z } from "zod";
 import {
   buildLlmErrorHint,
@@ -14,15 +15,8 @@ import type {
 } from "./types";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 
 export type FetchLike = typeof fetch;
-
-function stripTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, "");
-}
 
 function splitSystemMessages(messages: LlmMessage[]): {
   system: string;
@@ -77,6 +71,7 @@ async function postJson(
   try {
     response = await fetchFn(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         ...headers,
@@ -97,7 +92,8 @@ async function postJson(
 
   if (!response.ok) {
     const rawDetail = await readErrorBody(response);
-    const parsed = parseProviderErrorBody(rawDetail);
+    const key = headers.authorization?.replace(/^Bearer /, "") ?? headers["x-api-key"] ?? headers["x-goog-api-key"];
+    const parsed = parseProviderErrorBody(rawDetail, key);
     const errorCode = parsed.code ?? parsed.type;
     const hint = buildLlmErrorHint(
       response.status,
@@ -152,7 +148,7 @@ export function createOpenAiCompatibleClient(
     throw new LlmError(provider, "Model name is required.");
   }
 
-  const baseUrl = stripTrailingSlash(config.baseUrl ?? DEFAULT_OPENAI_BASE_URL);
+  const baseUrl = llmBaseUrl(config);
   const endpoint = `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {};
   if (config.apiKey?.trim()) {
@@ -160,7 +156,7 @@ export function createOpenAiCompatibleClient(
   }
 
   const usesCompletionTokens =
-    baseUrl.includes("api.openai.com") && /^(gpt-5|o1|o3|o4)/i.test(model);
+    new URL(baseUrl).hostname === "api.openai.com" && /^(gpt-5|o1|o3|o4)/i.test(model);
 
   return makeClient(provider, model, async (options) => {
     const data = (await postJson(provider, fetchFn, endpoint, headers, {
@@ -207,9 +203,7 @@ export function createAnthropicClient(
     throw new LlmError(provider, "Anthropic API key is required.");
   }
 
-  const baseUrl = stripTrailingSlash(
-    config.baseUrl ?? DEFAULT_ANTHROPIC_BASE_URL,
-  );
+  const baseUrl = llmBaseUrl(config);
   const endpoint = baseUrl.endsWith("/v1")
     ? `${baseUrl}/messages`
     : `${baseUrl}/v1/messages`;
@@ -266,7 +260,7 @@ export function createGeminiClient(
     throw new LlmError(provider, "Gemini API key is required.");
   }
 
-  const baseUrl = stripTrailingSlash(config.baseUrl ?? DEFAULT_GEMINI_BASE_URL);
+  const baseUrl = llmBaseUrl(config);
   const modelPath = model.startsWith("models/") ? model : `models/${model}`;
   const versionPrefix = baseUrl.endsWith("/v1beta") || baseUrl.endsWith("/v1")
     ? baseUrl

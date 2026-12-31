@@ -1,3 +1,4 @@
+import { MAX_SOURCE_CHARS } from "@/lib/intake/status";
 import { z } from "zod";
 import {
   MATCH_STATUSES,
@@ -124,7 +125,7 @@ export const createRfpSchema = z.object({
   fetchNote: optionalText(500),
   docsReady: z.boolean().default(false),
   summary: optionalText(8000),
-  rawText: z.string().max(40_000).nullable().optional(),
+  rawText: z.string().max(MAX_SOURCE_CHARS).nullable().optional(),
   nextAction: optionalText(300),
 });
 
@@ -146,7 +147,7 @@ export const updateRfpSchema = z.object({
   fetchNote: optionalText(500),
   docsReady: z.boolean().optional(),
   summary: optionalText(8000),
-  rawText: z.string().max(40_000).nullable().optional(),
+  rawText: z.string().max(MAX_SOURCE_CHARS).nullable().optional(),
   nextAction: optionalText(300),
 });
 

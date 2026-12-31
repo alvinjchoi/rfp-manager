@@ -99,10 +99,39 @@ describe("proposal exporters", () => {
     expect(cover?.querySelector(".cover-logo")?.getAttribute("src")).toBe(brand.logoDataUrl);
     expect(cover?.querySelector(".cover-project")?.text).toBe(proposal.title);
     expect(cover?.querySelectorAll("img")).toHaveLength(1);
-    expect(cover?.text).toContain("1 OPEN ITEM(S) TO CONFIRM");
+    expect(cover?.text).toContain("DRAFT FOR REVIEW");
+    expect(editor.querySelector('nav[aria-label="Table of contents"]')?.text).not.toMatch(/gap|ready/i);
+    expect(editor.text).not.toContain("[GAP:");
+    expect(editor.text).toContain("Review issues");
     expect(editor.querySelector('nav[aria-label="Table of contents"]')).toBeTruthy();
     expect(editor.text).toContain("Edit details");
     expect(editor.text).not.toContain("Request for Proposal Response");
+  });
+
+  it("keeps review instructions out of the contents and requires real page targets", () => {
+    const html = buildPrintableProposalHtml(rfp, sections, false, "executive", { pages: [3, 9] });
+    const toc = parse(html).querySelector(".toc")!;
+    expect(toc.querySelectorAll(".toc-meta").map(n => n.text)).toEqual(["3", "9"]);
+    expect(toc.text).not.toMatch(/gap|ready|items/i);
+    expect(toc.querySelectorAll("a").every(a => parse(html).querySelector(a.getAttribute("href")!))).toBe(true);
+    expect(html).not.toContain("Add pricing");
+    expect(html).not.toContain("?clean=1");
+  });
+
+  it("blocks unfinished submission HTML even with stale counts or hidden placeholders", () => {
+    const resolved = { ...sections[0]!, bodyMarkdown: "Resolved.", gapCount: 0 };
+    for (const change of [
+      { bodyMarkdown: "[GAP: pending]" }, { bodyMarkdown: "Fee: TBD" },
+      { bodyMarkdown: " " }, { excluded: true }, { unverifiedCodes: ["SEC-001"] },
+      { unknownCodes: ["NOPE-01"] },
+    ]) {
+      const draft = [{ ...resolved, ...change }];
+      expect(getExportReadiness(draft, rfp).ready).toBe(false);
+      expect(() => buildPrintableProposalHtml(rfp, draft, false, "executive", { clean: true })).toThrow();
+    }
+    expect(getExportReadiness([resolved], {
+      requirements: [{ ...rfp.requirements[0]!, matchStatus: "gap" }],
+    }).ready).toBe(false);
   });
 
   it("reports readiness warnings when gaps remain and omits excluded sections", () => {
@@ -140,7 +169,8 @@ describe("proposal exporters", () => {
     const html = buildPrintableProposalHtml(rfp, sections);
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(html).toContain('class="gap"');
+    expect(html).not.toContain("[GAP:");
+    expect(html).toContain("Pending review");
 
     const withTable: ProposalSectionRecord[] = [
       {
@@ -206,10 +236,11 @@ describe("proposal exporters", () => {
     expect(html).toContain('<pre class="diagram"><code>+---+');
     expect(html).toContain("<h3>Verification &amp; Acceptance Approach</h3>");
     expect(html.indexOf("Requirements Traceability Matrix")).toBeLessThan(
-      html.indexOf("<h2>Attachment B"),
+      html.indexOf(">Attachment B · Submission Readiness Checklist</h2>"),
     );
 
-    const cleanHtml = buildPrintableProposalHtml(rfp, complex, false, "executive", {
+    const resolved = [{ ...sections[0]!, gapCount: 0, bodyMarkdown: "Confirmed." }];
+    const cleanHtml = buildPrintableProposalHtml(rfp, resolved, false, "executive", {
       clean: true,
       volumeTitle: "TECHNICAL PROPOSAL",
       brand: {
