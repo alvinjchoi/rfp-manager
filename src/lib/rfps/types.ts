@@ -18,41 +18,48 @@ import {
 
 export const RFP_STAGE_META: Record<
   RfpStage,
-  { label: string; dotClass: string; defaultAction: string }
+  { label: string; dotClass: string; color: string; defaultAction: string }
 > = {
   intake: {
     label: "Intake",
     dotClass: "bg-stone-400",
+    color: "#a8a29e",
     defaultAction: "Review & qualify",
   },
   go_no_go: {
     label: "Go / No-Go",
     dotClass: "bg-sky-500",
+    color: "#0ea5e9",
     defaultAction: "Make Go/No-Go call",
   },
   drafting: {
     label: "Drafting",
     dotClass: "bg-violet-500",
+    color: "#8b5cf6",
     defaultAction: "Finish draft",
   },
   review: {
     label: "Review",
     dotClass: "bg-amber-500",
+    color: "#f59e0b",
     defaultAction: "Verify citations",
   },
   submitted: {
     label: "Submitted",
     dotClass: "bg-teal-500",
+    color: "#14b8a6",
     defaultAction: "Await decision",
   },
   won: {
     label: "Won",
     dotClass: "bg-emerald-500",
+    color: "#10b981",
     defaultAction: "Kick off delivery",
   },
   lost: {
     label: "Lost",
     dotClass: "bg-stone-500",
+    color: "#78716c",
     defaultAction: "Archive notes",
   },
 };

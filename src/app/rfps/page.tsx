@@ -12,6 +12,11 @@ function parseStage(value: string | string[] | undefined): RfpStage | null {
   return null;
 }
 
+function parseView(value: string | string[] | undefined): "list" | "board" {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw === "board" ? "board" : "list";
+}
+
 export default async function RfpsPage({
   searchParams,
 }: {
@@ -19,16 +24,19 @@ export default async function RfpsPage({
 }) {
   const params = await searchParams;
   const activeStage = parseStage(params.stage);
+  const activeView = parseView(params.view);
   const openNewModal = params.new === "1";
-  const rfps = listRfps(activeStage ? { stage: activeStage } : {});
+  // Load all rows so Board view always shows every stage lane side-by-side (matching Dossier).
+  const rfps = listRfps({});
   const counts = getRfpStageCounts();
 
   return (
     <RfpsWorkspace
-      key={`${activeStage ?? "all"}-${openNewModal ? "new" : "view"}`}
+      key={`${activeStage ?? "all"}-${activeView}-${openNewModal ? "new" : "view"}`}
       initialRfps={rfps}
       initialCounts={counts}
       initialStage={activeStage}
+      initialView={activeView}
       openNewModal={openNewModal}
     />
   );

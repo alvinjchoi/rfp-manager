@@ -29,11 +29,13 @@ import {
   type RfpListItem,
   type RfpStageCounts,
 } from "@/lib/rfps/types";
+import { RfpBoard } from "./rfp-board";
 
 interface RfpsWorkspaceProps {
   initialRfps: RfpListItem[];
   initialCounts: RfpStageCounts;
   initialStage: RfpStage | null;
+  initialView?: "list" | "board";
   openNewModal?: boolean;
 }
 
@@ -128,12 +130,13 @@ export function RfpsWorkspace({
   initialRfps,
   initialCounts,
   initialStage,
+  initialView = "list",
   openNewModal = false,
 }: RfpsWorkspaceProps) {
   const router = useRouter();
   const [rfps, setRfps] = useState<RfpListItem[]>(initialRfps);
   const [counts, setCounts] = useState<RfpStageCounts>(initialCounts);
-  const [view, setView] = useState<"list" | "board">("list");
+  const [view, setView] = useState<"list" | "board">(initialView);
   const [search, setSearch] = useState("");
 
   const [quickUrl, setQuickUrl] = useState("");
@@ -190,9 +193,7 @@ export function RfpsWorkspace({
   }, [menuOpenId]);
 
   const reloadList = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (initialStage) params.set("stage", initialStage);
-    const res = await fetch(`/api/rfps?${params.toString()}`, {
+    const res = await fetch("/api/rfps", {
       cache: "no-store",
     });
     if (!res.ok) return;
@@ -203,7 +204,7 @@ export function RfpsWorkspace({
     setRfps(data.rfps);
     setCounts(data.counts);
     router.refresh();
-  }, [initialStage, router]);
+  }, [router]);
 
   const filteredRfps = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -214,6 +215,34 @@ export function RfpsWorkspace({
         .some((value) => String(value).toLowerCase().includes(q)),
     );
   }, [rfps, search]);
+
+  const visibleListRfps = useMemo(
+    () =>
+      initialStage
+        ? filteredRfps.filter((item) => item.stage === initialStage)
+        : filteredRfps,
+    [filteredRfps, initialStage],
+  );
+
+  function switchView(nextView: "list" | "board") {
+    setView(nextView);
+    const params = new URLSearchParams();
+    if (initialStage) params.set("stage", initialStage);
+    if (nextView === "board") params.set("view", "board");
+    const qs = params.toString();
+    router.replace(qs ? `/rfps?${qs}` : "/rfps", { scroll: false });
+  }
+
+  function handleReorderStage(stage: RfpStage, orderedIds: string[]) {
+    setRfps((current) => {
+      const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+      const inStage = current
+        .filter((item) => item.stage === stage)
+        .sort((a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999));
+      let idx = 0;
+      return current.map((item) => (item.stage === stage ? inStage[idx++]! : item));
+    });
+  }
 
   async function handleQuickAdd(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -461,6 +490,33 @@ export function RfpsWorkspace({
 
   async function moveStage(id: string, stage: RfpStage) {
     setMenuOpenId(null);
+    const prevRfps = rfps;
+    const prevCounts = counts;
+    const moving = rfps.find((r) => r.id === id);
+    if (!moving || moving.stage === stage) return;
+
+    // Optimistic lane move matching Dossier board UX; roll back on error.
+    setRfps((current) =>
+      current.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              stage,
+              nextAction: RFP_STAGE_META[stage].defaultAction,
+              updatedAt: Date.now(),
+            }
+          : item,
+      ),
+    );
+    setCounts((current) => ({
+      ...current,
+      byStage: {
+        ...current.byStage,
+        [moving.stage]: Math.max(0, current.byStage[moving.stage] - 1),
+        [stage]: current.byStage[stage] + 1,
+      },
+    }));
+
     const res = await fetch(`/api/rfps/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -471,6 +527,10 @@ export function RfpsWorkspace({
     });
     if (res.ok) {
       await reloadList();
+    } else {
+      setRfps(prevRfps);
+      setCounts(prevCounts);
+      setBanner({ tone: "error", text: "Could not move opportunity stage." });
     }
   }
 
@@ -495,7 +555,13 @@ export function RfpsWorkspace({
     : counts.total;
 
   return (
-    <div className="max-w-6xl space-y-5">
+    <div
+      className={
+        view === "board"
+          ? "flex min-h-[calc(100vh-4.5rem)] w-full flex-col gap-5 md:h-[calc(100vh-4.5rem)]"
+          : "max-w-6xl space-y-5"
+      }
+    >
       {/* Header matching Dossier screenshot */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1.5">
@@ -525,7 +591,7 @@ export function RfpsWorkspace({
             type="button"
             role="radio"
             aria-checked={view === "board"}
-            onClick={() => setView("board")}
+            onClick={() => switchView("board")}
             className={`rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
               view === "board"
                 ? "bg-[var(--selected)] text-[var(--ink)]"
@@ -538,7 +604,7 @@ export function RfpsWorkspace({
             type="button"
             role="radio"
             aria-checked={view === "list"}
-            onClick={() => setView("list")}
+            onClick={() => switchView("list")}
             className={`rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
               view === "list"
                 ? "bg-[var(--selected)] text-[var(--ink)]"
@@ -629,7 +695,7 @@ export function RfpsWorkspace({
 
           <nav aria-label="Stages" className="flex flex-wrap gap-1.5">
             <Link
-              href="/rfps"
+              href={view === "board" ? "/rfps?view=board" : "/rfps"}
               className={`flex h-9 items-center gap-1.5 rounded-[8px] border px-3 text-[13.5px] transition-colors ${
                 !initialStage
                   ? "border-[var(--primary)] bg-[var(--selected)] font-medium text-[var(--ink)]"
@@ -646,7 +712,11 @@ export function RfpsWorkspace({
               return (
                 <Link
                   key={stage}
-                  href={`/rfps?stage=${stage}`}
+                  href={
+                    view === "board"
+                      ? `/rfps?stage=${stage}&view=board`
+                      : `/rfps?stage=${stage}`
+                  }
                   className={`flex h-9 items-center gap-1.5 rounded-[8px] border px-3 text-[13.5px] transition-colors ${
                     active
                       ? "border-[var(--primary)] bg-[var(--selected)] font-medium text-[var(--ink)]"
@@ -667,12 +737,14 @@ export function RfpsWorkspace({
         </div>
 
         <span className="hidden text-xs text-[var(--muted)] lg:inline">
-          Click a row to open it
+          {view === "board"
+            ? "Drag a card to change its stage"
+            : "Click a row to open it"}
         </span>
       </div>
 
       {/* Main Content: List or Board */}
-      {filteredRfps.length === 0 ? (
+      {(view === "board" ? filteredRfps : visibleListRfps).length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--bg-card)] p-12 text-center">
           <p className="text-sm font-medium text-[var(--ink)]">
             {search.trim()
@@ -697,7 +769,7 @@ export function RfpsWorkspace({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--line)]">
-              {filteredRfps.map((item) => {
+              {visibleListRfps.map((item) => {
                 const host = getHostname(item.sourceUrl);
                 const subtitleParts = [item.issuer, item.region].filter(Boolean);
                 const subtitle =
@@ -848,65 +920,14 @@ export function RfpsWorkspace({
           </table>
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {RFP_STAGES.filter((s) => !initialStage || s === initialStage).map(
-            (stage) => {
-              const stageItems = filteredRfps.filter((r) => r.stage === stage);
-              return (
-                <div
-                  key={stage}
-                  className="flex flex-col rounded-xl border border-[var(--line)] bg-[var(--bg-card)] p-3"
-                >
-                  <div className="mb-3 flex items-center justify-between px-1">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-[var(--ink)]">
-                      <span
-                        className={`size-2 rounded-full ${RFP_STAGE_META[stage].dotClass}`}
-                      />
-                      {RFP_STAGE_META[stage].label}
-                    </span>
-                    <span className="text-xs tabular-nums text-[var(--muted)]">
-                      {stageItems.length}
-                    </span>
-                  </div>
-                  <div className="space-y-2">
-                    {stageItems.length === 0 ? (
-                      <p className="rounded-lg border border-dashed border-[var(--line)] px-3 py-4 text-center text-xs text-[var(--muted)]">
-                        Empty
-                      </p>
-                    ) : (
-                      stageItems.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => router.push(`/rfps/${item.id}`)}
-                          className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg-surface)] p-3 text-left transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--hover)]"
-                        >
-                          <p className="text-sm font-semibold leading-snug text-[var(--ink)]">
-                            {item.title}
-                          </p>
-                          <p className="mt-1 text-xs text-[var(--muted)]">
-                            {[item.issuer, item.region]
-                              .filter(Boolean)
-                              .join(" · ") || getHostname(item.sourceUrl)}
-                          </p>
-                          <div className="mt-2.5 flex items-center justify-between">
-                            <MatchRing
-                              covered={item.requirementsCovered}
-                              total={item.requirementsTotal}
-                            />
-                            <span className="text-xs tabular-nums text-[var(--muted)]">
-                              {item.dueDate || "–"}
-                            </span>
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              );
-            },
-          )}
-        </div>
+        <RfpBoard
+          rows={filteredRfps}
+          highlightStage={initialStage}
+          onMoveStage={(id, to) => void moveStage(id, to)}
+          onReorderStage={handleReorderStage}
+          onQuickEdit={(id) => void openDetail(id)}
+          onDelete={(id) => void handleDelete(id)}
+        />
       )}
 
       {/* New / Bulk Link Modal */}
