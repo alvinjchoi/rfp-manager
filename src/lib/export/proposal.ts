@@ -391,24 +391,17 @@ export interface PrintableProposalOptions {
   volumeTitle?: string;
 }
 
-export function buildPrintableProposalHtml(
+// Both surfaces use the same escaped markup. Screen units scale from an 816px-wide Letter page.
+export function buildProposalCover(
   rfp: RfpDetail,
-  sections: ProposalSectionRecord[],
-  autoPrint = false,
-  theme: ProposalTheme = "executive",
+  readiness: ExportReadiness,
+  theme: ProposalTheme,
   options?: PrintableProposalOptions,
-): string {
+) {
   const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.executive;
   const clean = Boolean(options?.clean);
   const brand = options?.brand;
   const volumeTitle = options?.volumeTitle ?? "PROPOSAL RESPONSE";
-  const readiness = getExportReadiness(sections, rfp);
-  const included = sections.filter((section) => !section.excluded);
-
-  // Order Attachment A (RTM) ahead of Attachment B (Submission Readiness Checklist).
-  const bodySections = included.filter((section) => !isAttachmentBSection(section));
-  const trailingSections = included.filter(isAttachmentBSection);
-
   const solicitationCode = extractSolicitationCode(rfp);
   const coverRegion = cleanCoverRegion(rfp.region);
   const coverMetaLeft = [solicitationCode, coverRegion]
@@ -419,7 +412,7 @@ export function buildPrintableProposalHtml(
     .filter(Boolean)
     .join("  /  ");
   const coverBrandMark = brand?.logoDataUrl
-    ? `<img class="cover-logo" src="${brand.logoDataUrl}" alt="${escapeHtml(brand.companyName || "Company logo")}" />`
+    ? `<img class="cover-logo" src="${escapeHtml(brand.logoDataUrl)}" alt="${escapeHtml(brand.companyName || "Company logo")}" />`
     : brand?.companyName
       ? `<span class="cover-wordmark">${escapeHtml(brand.companyName)}</span>`
       : "";
@@ -427,6 +420,74 @@ export function buildPrintableProposalHtml(
     ? `${brand.companyName.toUpperCase()}  /  PROPOSAL`
     : "PROPOSAL RESPONSE";
   const coverDate = formatCoverDate(rfp.dueDate);
+  const statusLine = readiness.ready
+    ? "Ready for Submission"
+    : `${readiness.totalGaps} open item(s) to confirm`;
+
+  const css = `
+    .cover { font-family: ${palette.font}; line-height: 1.5; overflow-wrap: anywhere; position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 8.5in; height: 11in; --u: 1px; margin: 0 auto; background: ${palette.coverBg}; color: #f8fafc; overflow: hidden; page-break-after: always; break-after: page; }
+    @media screen {
+      .cover { width: 100%; height: auto; aspect-ratio: 17 / 22; container-type: inline-size; }
+      .cover > * { --u: calc(100cqw / 816); }
+    }
+    .cover-top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: calc(16 * var(--u)); padding: calc(69.12 * var(--u)) calc(74.88 * var(--u)) 0; }
+    .cover-meta { font-size: calc(10.5 * var(--u)); font-weight: 700; letter-spacing: 0.14em; color: ${palette.coverAccent}; }
+    .cover-logo { height: calc(28 * var(--u)); width: auto; max-width: calc(190 * var(--u)); object-fit: contain; display: block; }
+    .cover-wordmark { font-size: calc(24 * var(--u)); font-weight: 800; letter-spacing: -0.04em; color: #ffffff; }
+    .cover-center { position: relative; z-index: 2; text-align: center; padding: 0 calc(81.6 * var(--u)); margin-top: calc(-76.8 * var(--u)); }
+    .cover-eyebrow { font-size: calc(10.5 * var(--u)); font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${palette.coverAccent}; margin-bottom: calc(18 * var(--u)); }
+    .cover h1 { font-family: ${palette.headingFont}; font-size: calc(36 * var(--u)); font-weight: 500; letter-spacing: 0.04em; line-height: 1.16; margin: 0; color: #ffffff; }
+    .cover-rule { width: calc(58 * var(--u)); height: calc(1.5 * var(--u)); background: ${palette.coverAccent}; margin: calc(26 * var(--u)) auto; }
+    .cover-project { font-size: calc(23 * var(--u)); font-weight: 700; line-height: 1.28; color: #ffffff; max-width: calc(560 * var(--u)); margin: 0 auto calc(22 * var(--u)); }
+    .cover-for { font-size: calc(14 * var(--u)); color: ${palette.coverMuted}; margin-bottom: calc(24 * var(--u)); }
+    .cover-for strong { color: #f1f5f9; font-weight: 600; }
+    .cover-eval-note { font-size: calc(10.5 * var(--u)); font-weight: 600; letter-spacing: 0.06em; color: ${palette.coverAccent}; margin-bottom: calc(8 * var(--u)); }
+    .cover-contact { font-size: calc(13 * var(--u)); font-weight: 600; color: #ffffff; }
+    .cover-bottom { position: relative; z-index: 2; padding: 0 calc(74.88 * var(--u)) calc(53.76 * var(--u)); }
+    .cover-footer { display: flex; justify-content: space-between; align-items: baseline; border-top: 1px solid rgba(255,255,255,0.2); padding-top: calc(14 * var(--u)); font-size: calc(10.2 * var(--u)); color: ${palette.coverMuted}; }
+    .cover-footer strong { letter-spacing: 0.08em; color: #f8fafc; font-weight: 700; }
+    .cover-waves { position: absolute; left: 0; right: 0; bottom: calc(91.2 * var(--u)); width: 100%; height: calc(273.6 * var(--u)); z-index: 1; pointer-events: none; }`;
+  const html = `<div class="cover">
+    <div class="cover-top">
+      <div class="cover-meta">${escapeHtml(coverMetaLeft)}</div>
+      ${coverBrandMark}
+    </div>
+    <div class="cover-center">
+      <div class="cover-eyebrow">${clean ? "FORMAL SUBMISSION  ·  VOLUME 01" : escapeHtml(statusLine.toUpperCase())}</div>
+      <h1>${escapeHtml(volumeTitle)}</h1>
+      <div class="cover-rule"></div>
+      <div class="cover-project">${escapeHtml(rfp.title)}</div>
+      <div class="cover-for">Prepared for <strong>${escapeHtml(rfp.issuer ?? "Issuing Agency")}</strong>${coverRegion ? ` &nbsp;/&nbsp; ${escapeHtml(coverRegion)}` : ""}</div>
+      <div class="cover-eval-note">For proposal evaluation only</div>
+      ${coverContact ? `<div class="cover-contact">${escapeHtml(coverContact)}</div>` : ""}
+    </div>
+    ${buildCoverWavesSvg(palette.coverBg, palette.coverAccent, palette.coverLine)}
+    <div class="cover-bottom">
+      <div class="cover-footer">
+        <strong>${escapeHtml(coverFooterLeft)}</strong>
+        <span>${escapeHtml(coverDate)}</span>
+      </div>
+    </div>
+  </div>`;
+  return { css, html };
+}
+
+export function buildPrintableProposalHtml(
+  rfp: RfpDetail,
+  sections: ProposalSectionRecord[],
+  autoPrint = false,
+  theme: ProposalTheme = "executive",
+  options?: PrintableProposalOptions,
+): string {
+  const palette = THEME_ACCENT[theme] ?? THEME_ACCENT.executive;
+  const clean = Boolean(options?.clean);
+  const readiness = getExportReadiness(sections, rfp);
+  const cover = buildProposalCover(rfp, readiness, theme, options);
+  const included = sections.filter((section) => !section.excluded);
+
+  // Order Attachment A (RTM) ahead of Attachment B (Submission Readiness Checklist).
+  const bodySections = included.filter((section) => !isAttachmentBSection(section));
+  const trailingSections = included.filter(isAttachmentBSection);
 
   const tocEntries: Array<{ num: string; title: string; meta: string }> = [
     ...bodySections.map((s, idx) => ({
@@ -509,10 +570,6 @@ export function buildPrintableProposalHtml(
       </section>`
       : "";
 
-  const statusLine = readiness.ready
-    ? "Ready for Submission"
-    : `${readiness.totalGaps} open item(s) to confirm`;
-
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -535,25 +592,8 @@ export function buildPrintableProposalHtml(
     }
     * { box-sizing: border-box; }
     body { font-family: ${palette.font}; color: #1d1c1a; background: #ffffff; line-height: 1.5; max-width: 780px; margin: 0 auto; padding: 20px 24px; font-size: 10.8px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .cover { position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 8.5in; height: 11in; margin: 0 auto; background: ${palette.coverBg}; color: #f8fafc; overflow: hidden; page-break-after: always; break-after: page; }
-    @media screen { .cover { width: 100%; height: 920px; border-radius: 6px; margin-bottom: 24px; } }
-    .cover-top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 0.72in 0.78in 0; }
-    .cover-meta { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; color: ${palette.coverAccent}; }
-    .cover-logo { height: 28px; width: auto; max-width: 190px; object-fit: contain; display: block; }
-    .cover-wordmark { font-size: 24px; font-weight: 800; letter-spacing: -0.04em; color: #ffffff; }
-    .cover-center { position: relative; z-index: 2; text-align: center; padding: 0 0.85in; margin-top: -0.8in; }
-    .cover-eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${palette.coverAccent}; margin-bottom: 18px; }
-    .cover h1 { font-family: ${palette.headingFont}; font-size: 36px; font-weight: 500; letter-spacing: 0.04em; line-height: 1.16; margin: 0; color: #ffffff; }
-    .cover-rule { width: 58px; height: 1.5px; background: ${palette.coverAccent}; margin: 26px auto; }
-    .cover-project { font-size: 23px; font-weight: 700; line-height: 1.28; color: #ffffff; max-width: 560px; margin: 0 auto 22px; }
-    .cover-for { font-size: 14px; color: ${palette.coverMuted}; margin-bottom: 24px; }
-    .cover-for strong { color: #f1f5f9; font-weight: 600; }
-    .cover-eval-note { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; color: ${palette.coverAccent}; margin-bottom: 8px; }
-    .cover-contact { font-size: 13px; font-weight: 600; color: #ffffff; }
-    .cover-bottom { position: relative; z-index: 2; padding: 0 0.78in 0.56in; }
-    .cover-footer { display: flex; justify-content: space-between; align-items: baseline; border-top: 1px solid rgba(255,255,255,0.2); padding-top: 14px; font-size: 10.2px; color: ${palette.coverMuted}; }
-    .cover-footer strong { letter-spacing: 0.08em; color: #f8fafc; font-weight: 700; }
-    .cover-waves { position: absolute; left: 0; right: 0; bottom: 0.95in; width: 100%; height: 2.85in; z-index: 1; pointer-events: none; }
+    ${cover.css}
+    @media screen { .cover { border-radius: 6px; margin-bottom: 24px; } }
     .eyebrow { font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: ${palette.color}; font-weight: 700; margin-bottom: 10px; }
     .toc { margin: 4px 0 18px; page-break-after: always; }
     .toc-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: ${palette.color}; margin-bottom: 12px; padding-bottom: 6px; border-bottom: 2px solid ${palette.color}; }
@@ -604,28 +644,7 @@ export function buildPrintableProposalHtml(
 </head>
 <body>
   <div class="no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
-  <div class="cover">
-    <div class="cover-top">
-      <div class="cover-meta">${escapeHtml(coverMetaLeft)}</div>
-      ${coverBrandMark}
-    </div>
-    <div class="cover-center">
-      <div class="cover-eyebrow">${clean ? "FORMAL SUBMISSION  ·  VOLUME 01" : escapeHtml(statusLine.toUpperCase())}</div>
-      <h1>${escapeHtml(volumeTitle)}</h1>
-      <div class="cover-rule"></div>
-      <div class="cover-project">${escapeHtml(rfp.title)}</div>
-      <div class="cover-for">Prepared for <strong>${escapeHtml(rfp.issuer ?? "Issuing Agency")}</strong>${coverRegion ? ` &nbsp;/&nbsp; ${escapeHtml(coverRegion)}` : ""}</div>
-      <div class="cover-eval-note">For proposal evaluation only</div>
-      ${coverContact ? `<div class="cover-contact">${escapeHtml(coverContact)}</div>` : ""}
-    </div>
-    ${buildCoverWavesSvg(palette.coverBg, palette.coverAccent, palette.coverLine)}
-    <div class="cover-bottom">
-      <div class="cover-footer">
-        <strong>${escapeHtml(coverFooterLeft)}</strong>
-        <span>${escapeHtml(coverDate)}</span>
-      </div>
-    </div>
-  </div>
+  ${cover.html}
   ${
     !clean && !readiness.ready
       ? `<div class="warning"><strong>Draft review note:</strong> ${readiness.totalGaps} unresolved [GAP] marker(s)${readiness.unknownCitations.length > 0 ? `, unknown citations: ${escapeHtml(readiness.unknownCitations.join(", "))}` : ""}. Pass <code>?clean=1</code> to hide this note on final submission PDFs.</div>`

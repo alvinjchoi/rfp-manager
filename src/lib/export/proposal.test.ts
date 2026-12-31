@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { parse } from "node-html-parser";
+import { describe, expect, it, vi } from "vitest";
+import { RfpProposalWorkspace } from "@/components/rfps/rfp-proposal-workspace";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
 import type { RfpDetail } from "@/lib/rfps/types";
 import {
@@ -8,6 +12,8 @@ import {
   buildRequirementsMatrixMarkdown,
   getExportReadiness,
 } from "./proposal";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
 const rfp: RfpDetail = {
   id: "rfp-1",
@@ -71,6 +77,34 @@ const sections: ProposalSectionRecord[] = [
 ];
 
 describe("proposal exporters", () => {
+  it("shows the same branded cover in the editor and the default PDF", () => {
+    const brand = {
+      companyName: "Metro & Co",
+      contactName: "Jane Doe",
+      contactEmail: "jane@example.org",
+      address: "",
+      logoDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const proposal = { ...rfp, title: 'Metro <img src=x> & Portal' };
+    const editor = parse(renderToStaticMarkup(createElement(RfpProposalWorkspace, {
+      initialRfp: proposal,
+      initialSections: sections,
+      initialSubmittedPdf: null,
+      brand,
+    })));
+    const pdf = parse(buildPrintableProposalHtml(proposal, sections, false, "executive", { brand }));
+    const cover = editor.querySelector(".cover");
+    expect(cover).toBeTruthy();
+    expect(cover?.outerHTML).toEqual(pdf.querySelector(".cover")?.outerHTML);
+    expect(cover?.querySelector(".cover-logo")?.getAttribute("src")).toBe(brand.logoDataUrl);
+    expect(cover?.querySelector(".cover-project")?.text).toBe(proposal.title);
+    expect(cover?.querySelectorAll("img")).toHaveLength(1);
+    expect(cover?.text).toContain("1 OPEN ITEM(S) TO CONFIRM");
+    expect(editor.querySelector('nav[aria-label="Table of contents"]')).toBeTruthy();
+    expect(editor.text).toContain("Edit details");
+    expect(editor.text).not.toContain("Request for Proposal Response");
+  });
+
   it("reports readiness warnings when gaps remain and omits excluded sections", () => {
     const readiness = getExportReadiness(sections);
     expect(readiness.ready).toBe(false);

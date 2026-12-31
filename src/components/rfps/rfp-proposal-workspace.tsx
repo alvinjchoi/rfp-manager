@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -33,7 +33,12 @@ import {
 import type { DraftJobRecord } from "@/lib/drafting/jobs";
 import { StagePillSelect } from "./stage-pill-select";
 import type { ProposalSectionRecord } from "@/lib/drafting/repository";
-import type { ProposalTheme, ExportReadiness } from "@/lib/export/proposal";
+import type { BrandConfig } from "@/lib/export/brand";
+import {
+  buildProposalCover,
+  getExportReadiness,
+  type ProposalTheme,
+} from "@/lib/export/proposal";
 import {
   parseMarkdownBlocks,
   stripDuplicateLeadingHeading,
@@ -43,9 +48,9 @@ import type { SubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
 import { RFP_STAGE_META, type RfpDetail } from "@/lib/rfps/types";
 
 interface RfpProposalWorkspaceProps {
+  brand: BrandConfig;
   initialRfp: RfpDetail;
   initialSections: ProposalSectionRecord[];
-  initialReadiness: ExportReadiness;
   initialSubmittedPdf: SubmittedPdfMeta | null;
 }
 
@@ -81,7 +86,6 @@ const THEME_CONFIG: Record<
     headingFont: string;
     bodyFont: string;
     eyebrowColor: string;
-    accentBar: string;
     ruleColor: string;
   }
 > = {
@@ -91,7 +95,6 @@ const THEME_CONFIG: Record<
     headingFont: "font-sans",
     bodyFont: "font-sans",
     eyebrowColor: "text-[#1e3a5f]",
-    accentBar: "bg-[#1e3a5f]",
     ruleColor: "border-[#1e3a5f]",
   },
   classic: {
@@ -100,7 +103,6 @@ const THEME_CONFIG: Record<
     headingFont: "font-serif",
     bodyFont: "font-serif",
     eyebrowColor: "text-stone-600",
-    accentBar: "bg-stone-900",
     ruleColor: "border-stone-900",
   },
   technical: {
@@ -109,7 +111,6 @@ const THEME_CONFIG: Record<
     headingFont: "font-mono",
     bodyFont: "font-sans",
     eyebrowColor: "text-emerald-700",
-    accentBar: "bg-emerald-700",
     ruleColor: "border-emerald-800",
   },
 };
@@ -364,15 +365,15 @@ function renderProposalBodyNodes(markdown: string, sectionTitle?: string): React
 }
 
 export function RfpProposalWorkspace({
+  brand,
   initialRfp,
   initialSections,
-  initialReadiness,
   initialSubmittedPdf,
 }: RfpProposalWorkspaceProps) {
   const router = useRouter();
   const [rfp, setRfp] = useState<RfpDetail>(initialRfp);
   const [sections, setSections] = useState<ProposalSectionRecord[]>(initialSections);
-  const [readiness, setReadiness] = useState<ExportReadiness>(initialReadiness);
+  const readiness = useMemo(() => getExportReadiness(sections, rfp), [sections, rfp]);
   const [submittedPdf, setSubmittedPdf] = useState<SubmittedPdfMeta | null>(
     initialSubmittedPdf,
   );
@@ -384,6 +385,10 @@ export function RfpProposalWorkspace({
     initialSections.length > 0 ? "preview" : initialSubmittedPdf ? "pdf" : "preview",
   );
   const [theme, setTheme] = useState<ProposalTheme>("executive");
+  const cover = useMemo(
+    () => buildProposalCover(rfp, readiness, theme, { brand }),
+    [rfp, readiness, theme, brand],
+  );
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [sectionsMenuOpen, setSectionsMenuOpen] = useState(false);
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
@@ -509,7 +514,6 @@ export function RfpProposalWorkspace({
         if (!pollRes.ok) continue;
         const poll = (await pollRes.json()) as {
           sections?: ProposalSectionRecord[];
-          readiness?: ExportReadiness;
           job?: DraftJobRecord | null;
         };
         if (poll.job) {
@@ -524,9 +528,8 @@ export function RfpProposalWorkspace({
           if (poll.job.status === "failed") {
             throw new Error(poll.job.error ?? "Draft generation failed");
           }
-          if (poll.sections && poll.readiness) {
+          if (poll.sections) {
             setSections(poll.sections);
-            setReadiness(poll.readiness);
             setActiveSectionId(poll.sections[0]?.id ?? null);
             setDraftBodies(
               Object.fromEntries(poll.sections.map((s) => [s.id, s.bodyMarkdown])),
@@ -609,16 +612,14 @@ export function RfpProposalWorkspace({
       });
       const data = (await res.json()) as {
         section?: ProposalSectionRecord;
-        readiness?: ExportReadiness;
         error?: string;
       };
-      if (!res.ok || !data.section || !data.readiness) {
+      if (!res.ok || !data.section) {
         throw new Error(data.error ?? "Could not save section");
       }
       setSections((prev) =>
         prev.map((s) => (s.id === sectionId ? data.section! : s)),
       );
-      setReadiness(data.readiness);
       setEditingSectionId(null);
       setBanner({ tone: "ok", text: `Saved "${data.section.title}".` });
     } catch (error) {
@@ -754,12 +755,10 @@ export function RfpProposalWorkspace({
     if (res.ok) {
       const data = (await res.json()) as {
         section: ProposalSectionRecord;
-        readiness: ExportReadiness;
       };
       setSections((prev) =>
         prev.map((s) => (s.id === sectionId ? data.section : s)),
       );
-      setReadiness(data.readiness);
       if (label) {
         setUndoState({
           sectionId,
@@ -791,7 +790,6 @@ export function RfpProposalWorkspace({
       if (res.ok) {
         const data = (await res.json()) as {
           section: ProposalSectionRecord;
-          readiness: ExportReadiness;
         };
         setSections((prev) =>
           prev.map((s) => (s.id === snap.sectionId ? data.section : s)),
@@ -800,7 +798,6 @@ export function RfpProposalWorkspace({
           ...prev,
           [snap.sectionId]: data.section.bodyMarkdown,
         }));
-        setReadiness(data.readiness);
       }
     }
   }
@@ -924,10 +921,8 @@ export function RfpProposalWorkspace({
     if (res.ok) {
       const data = (await res.json()) as {
         sections: ProposalSectionRecord[];
-        readiness: ExportReadiness;
       };
       setSections(data.sections);
-      setReadiness(data.readiness);
     } else {
       setSections(previous);
     }
@@ -949,10 +944,9 @@ export function RfpProposalWorkspace({
       });
       const data = (await res.json()) as {
         section?: ProposalSectionRecord;
-        readiness?: ExportReadiness;
         error?: string;
       };
-      if (!res.ok || !data.section || !data.readiness) {
+      if (!res.ok || !data.section) {
         throw new Error(data.error ?? "Regeneration failed");
       }
       setSections((prev) =>
@@ -962,7 +956,6 @@ export function RfpProposalWorkspace({
         ...prev,
         [data.section!.id]: data.section!.bodyMarkdown,
       }));
-      setReadiness(data.readiness);
       setUndoState({
         sectionId: section.id,
         label: `Regenerated "${section.title.slice(0, 36)}"`,
@@ -1005,13 +998,12 @@ export function RfpProposalWorkspace({
         mode?: "ask" | "change";
         answer?: string;
         section?: ProposalSectionRecord;
-        readiness?: ExportReadiness;
         error?: string;
       };
       if (!res.ok || !data.answer) {
         throw new Error(data.error ?? "Assistant request failed");
       }
-      if (data.mode === "change" && data.section && data.readiness) {
+      if (data.mode === "change" && data.section) {
         setSections((prev) =>
           prev.map((s) => (s.id === data.section!.id ? data.section! : s)),
         );
@@ -1019,7 +1011,6 @@ export function RfpProposalWorkspace({
           ...prev,
           [data.section!.id]: data.section!.bodyMarkdown,
         }));
-        setReadiness(data.readiness);
         setTab("proposal");
         setProposalView("preview");
         setUndoState({
@@ -1804,92 +1795,23 @@ export function RfpProposalWorkspace({
                   <div
                     className={`mx-auto max-w-[816px] overflow-hidden rounded-md border border-stone-200 bg-white text-stone-900 shadow-[0_1px_3px_rgba(0,0,0,0.05),0_12px_32px_rgba(0,0,0,0.06)] ${THEME_CONFIG[theme].bodyFont}`}
                   >
-                    {/* Top accent bar */}
-                    <div className={`h-1.5 w-full ${THEME_CONFIG[theme].accentBar}`} />
+                    <div className="group relative">
+                      <style>{cover.css}</style>
+                      <div dangerouslySetInnerHTML={{ __html: cover.html }} />
+                      <button
+                        type="button"
+                        onClick={() => setTab("summary")}
+                        className="absolute top-2 right-2 z-10 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-stone-900 shadow-sm transition-opacity focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 group-hover:opacity-100"
+                      >
+                        Edit details
+                      </button>
+                    </div>
 
                     <div className="px-10 py-11 sm:px-14 sm:py-12">
-                      {/* Formal Cover / Form A Header Block */}
-                      <header className="group relative border-b border-stone-200 pb-8">
-                        <button
-                          type="button"
-                          onClick={() => setTab("summary")}
-                          className="absolute top-0 right-0 rounded-md bg-[#1d1c1a] px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
-                        >
-                          Edit details
-                        </button>
-                        <p
-                          className={`text-[11px] font-semibold uppercase tracking-[0.14em] ${THEME_CONFIG[theme].eyebrowColor}`}
-                        >
-                          Request for Proposal Response
-                        </p>
-                        <h2
-                          className={`mt-2.5 text-[28px] font-bold leading-[1.18] tracking-tight text-stone-900 ${THEME_CONFIG[theme].headingFont}`}
-                        >
-                          {rfp.title}
-                        </h2>
-                        <p className="mt-1.5 text-[14px] text-stone-600">
-                          Prepared for{" "}
-                          <span className="font-semibold text-stone-900">
-                            {rfp.issuer || "Issuing Agency"}
-                          </span>
-                        </p>
-
-                        <dl className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3 rounded-md border border-stone-200 bg-stone-50/70 px-5 py-4 text-[12px] sm:grid-cols-3">
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Submission Due
-                            </dt>
-                            <dd className="mt-0.5 font-semibold tabular-nums text-stone-900">
-                              {rfp.dueDate || "TBD"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Q&amp;A Deadline
-                            </dt>
-                            <dd className="mt-0.5 font-medium tabular-nums text-stone-800">
-                              {rfp.qaDeadline || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Region
-                            </dt>
-                            <dd className="mt-0.5 font-medium text-stone-800">
-                              {rfp.region || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Compliance Matrix
-                            </dt>
-                            <dd className="mt-0.5 font-semibold tabular-nums text-stone-900">
-                              {rfp.requirementsCovered}/{rfp.requirementsTotal} meets
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Status
-                            </dt>
-                            <dd className="mt-0.5 font-medium text-stone-800">
-                              {RFP_STAGE_META[rfp.stage].label}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[10.5px] font-semibold uppercase tracking-wide text-stone-500">
-                              Open Gaps
-                            </dt>
-                            <dd className="mt-0.5 font-medium tabular-nums text-stone-800">
-                              {readiness.totalGaps}
-                            </dd>
-                          </div>
-                        </dl>
-                      </header>
-
                       {/* Auto-generated Table of Contents */}
                       <nav
                         aria-label="Table of contents"
-                        className="mt-7 border-b border-stone-200 pb-7"
+                        className="border-b border-stone-200 pb-7"
                       >
                         <p
                           className={`text-[11px] font-bold uppercase tracking-[0.12em] ${THEME_CONFIG[theme].eyebrowColor}`}

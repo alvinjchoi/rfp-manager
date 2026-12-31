@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { RfpProposalWorkspace } from "@/components/rfps/rfp-proposal-workspace";
 import { listProposalSections } from "@/lib/drafting/repository";
-import { getExportReadiness } from "@/lib/export/proposal";
+import { loadBrandConfig } from "@/lib/export/brand";
 import { getRfpById } from "@/lib/rfps/repository";
 import { getSubmittedPdfMeta } from "@/lib/rfps/submitted-pdf";
 
@@ -19,14 +19,13 @@ export default async function RfpDetailPage({
   }
 
   const sections = listProposalSections(id);
-  const readiness = getExportReadiness(sections);
   const submittedPdf = getSubmittedPdfMeta(id);
 
   return (
     <RfpProposalWorkspace
+      brand={loadBrandConfig()}
       initialRfp={rfp}
       initialSections={sections}
-      initialReadiness={readiness}
       initialSubmittedPdf={submittedPdf}
     />
   );
